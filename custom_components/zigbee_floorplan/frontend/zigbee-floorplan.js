@@ -807,6 +807,7 @@ var e=globalThis,t=e.ShadowRoot&&(e.ShadyCSS===void 0||e.ShadyCSS.nativeShadow)&
         padding: 6px 8px;
         border-radius: 8px;
         background: var(--zfp-surface-2);
+        min-width: 0;
       }
       .route-row[onclick],
       .route-row:hover {
@@ -814,13 +815,17 @@ var e=globalThis,t=e.ShadowRoot&&(e.ShadyCSS===void 0||e.ShadyCSS.nativeShadow)&
       }
       .route-row .k {
         color: var(--zfp-text-2);
+        flex: none;
       }
       .route-row .v {
         display: inline-flex;
         align-items: center;
+        justify-content: flex-end;
         gap: 6px;
         font-weight: 500;
         min-width: 0;
+        overflow-wrap: anywhere;
+        text-align: right;
       }
       .route-note {
         color: var(--zfp-text-2);
@@ -2300,6 +2305,7 @@ var e=globalThis,t=e.ShadowRoot&&(e.ShadyCSS===void 0||e.ShadyCSS.nativeShadow)&
       }
       .drawer-body {
         overflow-y: auto;
+        overflow-x: hidden;
         padding: 16px;
         display: grid;
         gap: 22px;

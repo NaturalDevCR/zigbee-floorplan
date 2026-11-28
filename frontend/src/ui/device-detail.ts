@@ -261,6 +261,7 @@ export class ZfpDeviceDetail extends LitElement {
         padding: 6px 8px;
         border-radius: 8px;
         background: var(--zfp-surface-2);
+        min-width: 0;
       }
       .route-row[onclick],
       .route-row:hover {
@@ -268,13 +269,17 @@ export class ZfpDeviceDetail extends LitElement {
       }
       .route-row .k {
         color: var(--zfp-text-2);
+        flex: none;
       }
       .route-row .v {
         display: inline-flex;
         align-items: center;
+        justify-content: flex-end;
         gap: 6px;
         font-weight: 500;
         min-width: 0;
+        overflow-wrap: anywhere;
+        text-align: right;
       }
       .route-note {
         color: var(--zfp-text-2);
