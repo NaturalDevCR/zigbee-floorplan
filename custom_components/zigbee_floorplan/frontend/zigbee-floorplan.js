@@ -704,6 +704,8 @@ var e=globalThis,t=e.ShadowRoot&&(e.ShadyCSS===void 0||e.ShadyCSS.nativeShadow)&
       <div class="section-title">${t(`detail.neighbors`)}</div>
       ${i.length?C`<ul class="neighbors">
             ${i.map(e=>C`<li
+                draggable=${this.editable?`true`:`false`}
+                @dragstart=${t=>{t.dataTransfer?.setData(Nr,e.ieee),t.dataTransfer&&(t.dataTransfer.effectAllowed=`move`)}}
                 @mouseenter=${()=>this.fire(`zfp-highlight`,{ieee:e.ieee})}
                 @mouseleave=${()=>this.fire(`zfp-highlight`,{ieee:null})}
                 @click=${()=>this.fire(`zfp-open-device`,{ieee:e.ieee})}
@@ -801,10 +803,10 @@ var e=globalThis,t=e.ShadowRoot&&(e.ShadyCSS===void 0||e.ShadyCSS.nativeShadow)&
         font-size: 13px;
       }
       .route-row {
-        display: flex;
-        justify-content: space-between;
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
         align-items: center;
-        gap: 12px;
+        gap: 6px 12px;
         padding: 6px 8px;
         border-radius: 8px;
         background: var(--zfp-surface-2);
@@ -816,12 +818,12 @@ var e=globalThis,t=e.ShadowRoot&&(e.ShadyCSS===void 0||e.ShadyCSS.nativeShadow)&
       }
       .route-row .k {
         color: var(--zfp-text-2);
-        flex: none;
       }
       .route-row .v {
         display: inline-flex;
         align-items: center;
         justify-content: flex-end;
+        flex-wrap: wrap;
         gap: 6px;
         font-weight: 500;
         min-width: 0;
@@ -876,6 +878,9 @@ var e=globalThis,t=e.ShadowRoot&&(e.ShadyCSS===void 0||e.ShadyCSS.nativeShadow)&
       }
       .neighbors li:hover {
         background: var(--zfp-surface-2);
+      }
+      .neighbors li[draggable="true"] {
+        cursor: grab;
       }
       .dot {
         width: 8px;

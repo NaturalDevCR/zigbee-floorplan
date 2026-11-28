@@ -1,4 +1,5 @@
 import { css, html, LitElement, nothing } from "lit";
+import { DEVICE_DRAG_TYPE } from "../canvas/zfp-canvas";
 import { relativeTime, type I18nKey, type Translate } from "../i18n";
 import { band } from "../rf/colormap";
 import { getTopology, linkKey } from "../topology";
@@ -141,6 +142,11 @@ export class ZfpDeviceDetail extends LitElement {
         ? html`<ul class="neighbors">
             ${neighbors.map(
               (n) => html`<li
+                draggable=${this.editable ? "true" : "false"}
+                @dragstart=${(e: DragEvent) => {
+                  e.dataTransfer?.setData(DEVICE_DRAG_TYPE, n.ieee);
+                  if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                }}
                 @mouseenter=${() => this.fire("zfp-highlight", { ieee: n.ieee })}
                 @mouseleave=${() => this.fire("zfp-highlight", { ieee: null })}
                 @click=${() => this.fire("zfp-open-device", { ieee: n.ieee })}
@@ -254,10 +260,10 @@ export class ZfpDeviceDetail extends LitElement {
         font-size: 13px;
       }
       .route-row {
-        display: flex;
-        justify-content: space-between;
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
         align-items: center;
-        gap: 12px;
+        gap: 6px 12px;
         padding: 6px 8px;
         border-radius: 8px;
         background: var(--zfp-surface-2);
@@ -269,12 +275,12 @@ export class ZfpDeviceDetail extends LitElement {
       }
       .route-row .k {
         color: var(--zfp-text-2);
-        flex: none;
       }
       .route-row .v {
         display: inline-flex;
         align-items: center;
         justify-content: flex-end;
+        flex-wrap: wrap;
         gap: 6px;
         font-weight: 500;
         min-width: 0;
@@ -329,6 +335,9 @@ export class ZfpDeviceDetail extends LitElement {
       }
       .neighbors li:hover {
         background: var(--zfp-surface-2);
+      }
+      .neighbors li[draggable="true"] {
+        cursor: grab;
       }
       .dot {
         width: 8px;
