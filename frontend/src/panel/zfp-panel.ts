@@ -285,6 +285,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       ...(getFloor(ctrl.project, this._floorId)?.walls.map((w) => w.id) ?? []),
       ...(getFloor(ctrl.project, this._floorId)?.rooms.map((r) => r.id) ?? []),
       ...Object.keys(ctrl.project.placements).map((i) => DEVICE_PREFIX + i),
+      ...(ctrl.network?.devices.map((d) => DEVICE_PREFIX + d.ieee) ?? []),
     ]);
     if (this._selection.some((s) => !valid.has(s))) this._selection = this._selection.filter((s) => valid.has(s));
     this.requestRf();
