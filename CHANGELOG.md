@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Fix: the device detail pane no longer closes itself a few seconds after opening it for a device that hasn't been placed on the floorplan yet.
+
 ## 0.1.0
 
 First public release.
