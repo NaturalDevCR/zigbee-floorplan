@@ -464,9 +464,13 @@ export class RoomTool implements Tool {
     const pts = all.map((p) => host.toScreen(p));
     const area = all.length >= 3 ? polygonArea(all) : 0;
     const first = pts[0];
+    const edges: SVGTemplateResult[] = [];
+    for (let i = 0; i < all.length - 1; i++) edges.push(dimLabel(host, all[i], all[i + 1]));
+    if (all.length >= 3) edges.push(dimLabel(host, all[all.length - 1], all[0]));
     return svg`
       <polygon class="room-preview" points=${pts.map((p) => `${p.x},${p.y}`).join(" ")}></polygon>
       ${this.pts.length >= 3 ? svg`<circle class="close-target" cx=${first.x} cy=${first.y} r="9"></circle>` : nothing}
+      ${edges}
       ${area > 0 ? dimLabel(host, all[0], all[Math.floor(all.length / 2)], `${area.toFixed(1)} m²`) : nothing}
       ${snapMarker(host, this.hover)}`;
   }
