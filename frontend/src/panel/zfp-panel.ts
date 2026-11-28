@@ -1739,6 +1739,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       }
       .drawer-body {
         overflow-y: auto;
+        overflow-x: hidden;
         padding: 16px;
         display: grid;
         gap: 22px;
