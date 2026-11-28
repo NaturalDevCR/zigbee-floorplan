@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- Room tool now shows each wall's length while drawing, not just the final area.
+
 ## 0.1.2
 
 - Fix: the device detail pane no longer scrolls horizontally and clips long rows (coordinator children count, IEEE address, …).
