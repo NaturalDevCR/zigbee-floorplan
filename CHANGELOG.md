@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4
+
+- Fix: long device detail rows (e.g. the children count) wrap instead of getting clipped in the narrow floating drawer.
+- Neighbors in the device detail pane can now be dragged straight onto the floorplan.
+
 ## 0.1.3
 
 - Room tool now shows each wall's length while drawing, not just the final area.
