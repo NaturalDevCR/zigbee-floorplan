@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { SelectTool, type Hit, type ToolHost } from "../src/canvas/tools";
+import { createTool, SelectTool, TextTool, type Hit, type ToolHost } from "../src/canvas/tools";
+import { translator, type I18nKey } from "../src/i18n";
 import { addBuilding, addFloor, addTextLabel, addWalls, createProject } from "../src/project/ops";
 import type { Project, Pt, TextLabel } from "../src/types";
 
@@ -157,5 +158,61 @@ describe("SelectTool with text labels", () => {
     const { host, state } = fakeHost(project, floorId, { selection: ["t1"] });
     expect(new SelectTool().key(key("d", { metaKey: true }), host)).toBe(true);
     expect(state.project.floors[0].labels).toHaveLength(2);
+  });
+});
+
+describe("TextTool", () => {
+  function emptyFloor() {
+    const b = addBuilding(createProject(), "House");
+    return addFloor(b.project, "Ground", b.buildingId);
+  }
+
+  it("is created for the text tool id", () => {
+    expect(createTool("text")).toBeInstanceOf(TextTool);
+    expect(createTool("text").id).toBe("text");
+  });
+
+  it("click places a default label at the grid-snapped point, selects it and asks to switch to Select", () => {
+    const { project, floorId } = emptyFloor();
+    const { host, state } = fakeHost(project, floorId);
+    new TextTool().down(ev(p(1.2, 3.4)), host);
+    const labels = state.project.floors[0].labels!;
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toMatchObject({ text: "text.default", size: 0.3, rotation: 0 });
+    expect(labels[0].x).toBeCloseTo(1.2, 9);
+    expect(labels[0].y).toBeCloseTo(3.4, 9);
+    expect(state.commits).toBe(1);
+    expect(state.selection).toEqual([labels[0].id]);
+    expect(state.emitted).toEqual([["zfp-text-placed", { id: labels[0].id }]]);
+    expect(state.grid.at(-1)).toBe(false);
+  });
+
+  it("Shift places without snapping", () => {
+    const { project, floorId } = emptyFloor();
+    const { host, state } = fakeHost(project, floorId);
+    new TextTool().down(ev(p(1, 1), { shiftKey: true }), host);
+    expect(state.grid.at(-1)).toBe(true);
+  });
+
+  it("ignores non-primary buttons", () => {
+    const { project, floorId } = emptyFloor();
+    const { host, state } = fakeHost(project, floorId);
+    new TextTool().down(ev(p(1, 1), { button: 2 }), host);
+    expect(state.commits).toBe(0);
+    expect(state.emitted).toEqual([]);
+  });
+});
+
+describe("text label strings", () => {
+  it("exist in English and Spanish", () => {
+    const en = translator("en");
+    const es = translator("es");
+    const keys: I18nKey[] = ["tool.text", "hint.text", "text.default", "inspector.text_label", "inspector.text", "inspector.text_size"];
+    for (const k of keys) {
+      expect(en(k)).not.toBe(k);
+      expect(es(k)).not.toBe(en(k));
+    }
+    expect(es("text.default")).toBe("Texto");
+    expect(es("tool.text")).toBe("Texto");
   });
 });

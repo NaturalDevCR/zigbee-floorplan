@@ -35,6 +35,7 @@ import {
   updatePlacement,
   updateRoom,
   updateSettings,
+  updateTextLabel,
   setWallLength,
   updateWalls,
   rfProject,
@@ -56,6 +57,7 @@ import {
   mdiDownload,
   mdiFitToScreenOutline,
   mdiFloorPlan,
+  mdiFormatText,
   mdiHandBackRightOutline,
   mdiLayersOutline,
   mdiMenu,
@@ -523,6 +525,17 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._placing = null;
   }
 
+  /** After the Text tool drops a label: back to Select with the label's text field focused. */
+  private onTextPlaced = async (): Promise<void> => {
+    this.setTool("select");
+    this._tab = "inspector";
+    this._drawer = true;
+    await this.updateComplete;
+    const input = this.renderRoot.querySelector<HTMLInputElement>("input.text-label-input");
+    input?.focus();
+    input?.select();
+  };
+
   private selectedDevice(): string | null {
     const d = this._selection.find((s) => s.startsWith(DEVICE_PREFIX));
     return d ? d.slice(DEVICE_PREFIX.length) : null;
@@ -740,7 +753,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       return;
     }
     if (mod || ev.altKey) return;
-    const tools: Record<string, ToolId> = { v: "select", w: "wall", r: "room", d: "door", i: "item", m: "measure", h: "pan", c: "calibrate" };
+    const tools: Record<string, ToolId> = { v: "select", w: "wall", r: "room", d: "door", i: "item", t: "text", m: "measure", h: "pan", c: "calibrate" };
     if (editing && tools[key]) {
       if (key === "c" && !getFloor(this.project, this._floorId)?.background) return;
       this.setTool(tools[key]);
@@ -936,6 +949,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       ${tool("room", mdiVectorPolygon, "tool.room", "R")}
       ${tool("door", mdiDoor, "tool.door", "D", !floor)}
       ${tool("item", mdiSofaOutline, "tool.item", "I", !floor)}
+      ${tool("text", mdiFormatText, "tool.text", "T", !floor)}
       ${tool("measure", mdiRuler, "tool.measure", "M")}
       ${tool("calibrate", mdiRulerSquareCompass, "tool.calibrate", "C", !floor?.background)}
       ${tool("pan", mdiHandBackRightOutline, "tool.pan", "H")}
@@ -977,6 +991,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       }}
       @zfp-device-click=${(e: CustomEvent<{ ieee: string }>) => this.openDevice(e.detail.ieee)}
       @zfp-placed=${() => (this._placing = null)}
+      @zfp-text-placed=${this.onTextPlaced}
       @zfp-calibrate=${this.onCalibrate}
       @zfp-open-building=${(e: CustomEvent<{ id: string }>) => this.setBuilding(e.detail.id)}
     ></zfp-canvas>`;
@@ -1017,7 +1032,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
         <button class="fab ${this._layersOpen ? "active" : ""}" @click=${() => (this._layersOpen = !this._layersOpen)}>
           ${icon(mdiLayersOutline, 18)}<span>${t("layers.title")}</span></button>
         ${this._layersOpen ? this.renderLayers() : nothing}
-        ${this.canEdit && !this._site && (this._tool === "wall" || this._tool === "room" || this._tool === "select" || this._tool === "item" || this._tool === "measure")
+        ${this.canEdit && !this._site && (this._tool === "wall" || this._tool === "room" || this._tool === "select" || this._tool === "item" || this._tool === "text" || this._tool === "measure")
           ? this.renderToolOptions()
           : nothing}
       </div>
@@ -1166,6 +1181,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       editRoof: (roomId, roof) => this.edit((p) => setRoomRoof(p, fid, roomId, roof)),
       removeSkylight: (roomId, id) => this.edit((p) => removeRoofOpening(p, fid, roomId, id)),
       editItem: (id, patch) => this.edit((p) => updateItem(p, fid, id, patch)),
+      editTextLabel: (id, patch) => this.edit((p) => updateTextLabel(p, fid, id, patch)),
       editPlacement: (ieee, patch) => this.edit((p) => updatePlacement(p, ieee, patch)),
       editFloor: (patch) => this.edit((p) => updateFloor(p, fid, patch)),
       setGhostFloor: (ghostFloorId) => this.edit((p) => setGhostFloor(p, fid, ghostFloorId)),

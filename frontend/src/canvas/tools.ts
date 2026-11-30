@@ -44,8 +44,8 @@ import {
   type VertexRef,
 } from "../project/ops";
 import { rectFitsOutline } from "../roof";
-import { textLabelCorners, textLabelShown } from "../text-labels";
-import type { Floor, Item, ItemType, MaterialId, Project, Pt, Room, Wall } from "../types";
+import { DEFAULT_TEXT_SIZE, textLabelCorners, textLabelShown } from "../text-labels";
+import type { Floor, Item, ItemType, MaterialId, Project, Pt, Room, TextLabel, Wall } from "../types";
 import type { SnapOptions, SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
 
@@ -60,6 +60,7 @@ export type ToolId =
   | "crop"
   | "door"
   | "item"
+  | "text"
   | "skylight";
 
 export type CurveRef = { kind: "wall"; id: string } | { kind: "room"; id: string; edge: number };
@@ -945,6 +946,58 @@ export class ItemTool implements Tool {
   }
 }
 
+// ---------- text labels ----------
+
+export class TextTool implements Tool {
+  readonly id = "text" as const;
+  private hover: Pt | null = null;
+
+  cursor(): string {
+    return "text";
+  }
+
+  down(ev: PointerEvent, host: ToolHost): void {
+    if (ev.button !== 0) return;
+    const pt = host.snapGrid(host.world(ev), ev.shiftKey);
+    const id = newId();
+    const text = host.t("text.default");
+    host.commit((p) => addTextLabel(p, host.floor.id, { id, text, x: pt.x, y: pt.y, size: DEFAULT_TEXT_SIZE, rotation: 0 }));
+    host.select([id]);
+    // the panel switches to Select and focuses the label's text field
+    host.emit("zfp-text-placed", { id });
+  }
+
+  move(ev: PointerEvent, host: ToolHost): void {
+    this.hover = host.snapGrid(host.world(ev), ev.shiftKey);
+    host.redraw();
+  }
+
+  up(): void {}
+
+  key(): boolean {
+    return false;
+  }
+
+  cancel(host: ToolHost): void {
+    this.hover = null;
+    host.redraw();
+  }
+
+  overlay(host: ToolHost) {
+    if (!this.hover) return nothing;
+    const ghost: TextLabel = {
+      id: "",
+      text: host.t("text.default"),
+      x: this.hover.x,
+      y: this.hover.y,
+      size: DEFAULT_TEXT_SIZE,
+      rotation: 0,
+    };
+    const pts = textLabelCorners(ghost).map((pt) => host.toScreen(pt));
+    return svg`<polygon class="text-ghost" points=${pts.map((q) => `${q.x},${q.y}`).join(" ")}></polygon>`;
+  }
+}
+
 // ---------- two-point tools (measure / calibrate) ----------
 
 class TwoPointTool implements Tool {
@@ -1306,6 +1359,8 @@ export function createTool(id: ToolId): Tool {
       return new DoorTool();
     case "item":
       return new ItemTool();
+    case "text":
+      return new TextTool();
     case "skylight":
       return new SkylightTool();
     default:

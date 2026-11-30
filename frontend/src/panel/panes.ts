@@ -10,6 +10,7 @@ import { txDefault } from "../rf/model";
 import { BUILDING_COLORS, flipOpening, floorsOf, MIN_OPENING_WIDTH, MIN_WALL_LENGTH, setWallHeight } from "../project/ops";
 import { getTopology } from "../topology";
 import { ITEM_CATALOG } from "../items";
+import { MAX_TEXT_LENGTH, MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../text-labels";
 import type {
   Building,
   Floor,
@@ -23,6 +24,7 @@ import type {
   Roof,
   RoofShape,
   Room,
+  TextLabel,
   Wall,
   ZDevice,
 } from "../types";
@@ -32,6 +34,7 @@ import {
   mdiCloudUploadOutline,
   mdiDeleteOutline,
   mdiCrop,
+  mdiFormatText,
   mdiImageOutline,
   mdiLightbulbOnOutline,
   mdiMagnify,
@@ -70,6 +73,7 @@ export interface PaneContext {
   editRoof(roomId: string, roof: Roof | undefined): void;
   removeSkylight(roomId: string, id: string): void;
   editItem(id: string, patch: Partial<Omit<Item, "id">>): void;
+  editTextLabel(id: string, patch: Partial<Omit<TextLabel, "id">>): void;
   editPlacement(ieee: string, patch: Partial<Placement>): void;
   editFloor(patch: Partial<Floor>): void;
   setGhostFloor(floorId: string | undefined): void;
@@ -265,6 +269,19 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
         ${numberField(t("inspector.depth"), it.depth, (v) => ctx.editItem(it.id, { depth: Math.max(0.1, v) }), { min: 0.1, step: 0.05, disabled: !ctx.canEdit })}
       </div>
       ${numberField(t("inspector.rotation"), Math.round(it.rotation * 10) / 10, (v) => ctx.editItem(it.id, { rotation: ((v % 360) + 360) % 360 }), { step: 15, disabled: !ctx.canEdit })}
+    </section>`);
+  }
+  const labels = (floor.labels ?? []).filter((l) => selection.includes(l.id));
+  for (const l of labels) {
+    parts.push(html`<section>
+      <div class="section-title">${icon(mdiFormatText, 16)} ${t("inspector.text_label")}</div>
+      <label class="field"><span>${t("inspector.text")}</span>
+        <input class="text-label-input" type="text" maxlength=${MAX_TEXT_LENGTH} .value=${l.text} ?disabled=${!ctx.canEdit}
+          @change=${(e: Event) => ctx.editTextLabel(l.id, { text: (e.target as HTMLInputElement).value })} /></label>
+      <div class="row">
+        ${numberField(t("inspector.text_size"), l.size, (v) => ctx.editTextLabel(l.id, { size: v }), { min: MIN_TEXT_SIZE, max: MAX_TEXT_SIZE, step: 0.05, disabled: !ctx.canEdit })}
+        ${numberField(t("inspector.rotation"), Math.round(l.rotation * 10) / 10, (v) => ctx.editTextLabel(l.id, { rotation: v }), { step: 15, disabled: !ctx.canEdit })}
+      </div>
     </section>`);
   }
   if (deviceIds.length) {
