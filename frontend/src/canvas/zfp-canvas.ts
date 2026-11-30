@@ -310,7 +310,9 @@ export class ZfpCanvas extends LitElement {
       pts.push(...Object.values(this.shown.placements).filter((p) => p.floorId === f.id));
       if (f.background && this.layers.background && f.background.visible) {
         const bg = f.background;
-        pts.push({ x: bg.x, y: bg.y }, { x: bg.x + bg.width * bg.scale, y: bg.y + bg.height * bg.scale });
+        const visW = (bg.crop?.w ?? bg.width) * bg.scale;
+        const visH = (bg.crop?.h ?? bg.height) * bg.scale;
+        pts.push({ x: bg.x, y: bg.y }, { x: bg.x + visW, y: bg.y + visH });
       }
       box = unionBBox(box, bboxOf(pts.map((p) => ({ x: p.x + dx, y: p.y + dy }))));
     }
@@ -939,10 +941,22 @@ export class ZfpCanvas extends LitElement {
     if (!bg || !this.layers.background || !bg.visible || !url) return nothing;
     const w = bg.width * bg.scale;
     const h = bg.height * bg.scale;
-    return svg`<image href=${url} x=${bg.x} y=${bg.y} width=${w} height=${h}
+    const crop = bg.crop;
+    const visW = (crop?.w ?? bg.width) * bg.scale;
+    const visH = (crop?.h ?? bg.height) * bg.scale;
+    const clipId = `zfp-bg-clip-${f.id}`;
+    const imgX = bg.x - (crop ? crop.x * bg.scale : 0);
+    const imgY = bg.y - (crop ? crop.y * bg.scale : 0);
+    const image = svg`<image href=${url} x=${imgX} y=${imgY} width=${w} height=${h}
       opacity=${bg.opacity} preserveAspectRatio="none"
-      transform=${bg.rotation ? `rotate(${bg.rotation} ${bg.x + w / 2} ${bg.y + h / 2})` : ""}
       class=${this.tool === "image" && this.editable ? "bg editing" : "bg"}></image>`;
+    const clipped = crop
+      ? svg`<defs><clipPath id=${clipId}><rect x=${bg.x} y=${bg.y} width=${visW} height=${visH}></rect></clipPath></defs>
+        <g clip-path=${`url(#${clipId})`}>${image}</g>`
+      : image;
+    return bg.rotation
+      ? svg`<g transform=${`rotate(${bg.rotation} ${bg.x + visW / 2} ${bg.y + visH / 2})`}>${clipped}</g>`
+      : clipped;
   }
 
   private renderRooms(f: Floor) {
