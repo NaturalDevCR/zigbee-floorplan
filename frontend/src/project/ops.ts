@@ -1,4 +1,4 @@
-import { add, bboxOf, clampWallHeight, dist, remapControl, roomPolyline, unionBBox, wallPolyline } from "../geometry";
+import { add, bboxCenter, bboxOf, clampWallHeight, dist, remapControl, roomPolyline, unionBBox, wallPolyline, type BBox } from "../geometry";
 import { ITEM_CATALOG, isItemType, itemCorners } from "../items";
 import { isMaterialId } from "../materials";
 import { pruneSkylights } from "../roof";
@@ -41,6 +41,9 @@ export const MIN_WALL_LENGTH = 0.01;
 const MAX_OPENINGS_PER_WALL = 64;
 /** meters; cap on furniture width/depth when loading */
 const MAX_ITEM_SIZE = 100;
+
+/** Selection ids of placed devices carry this prefix before the ieee address. */
+export const DEVICE_PREFIX = "dev:";
 
 /** True when an opening of `width` at `offset` (both in the wall's 0..1 parametrization,
  * `width` converted via `wallLength`) would overlap any opening already in `existing`. */
@@ -165,6 +168,42 @@ export function buildingExtent(p: Project, buildingId: string) {
   let box: ReturnType<typeof bboxOf> = null;
   for (const f of floorsOf(p, buildingId)) box = unionBBox(box, floorExtent(p, f));
   return box;
+}
+
+/** Ids split into floor geometry (walls, rooms, items, text labels) and device ieees (prefix stripped). */
+export function splitSelection(ids: string[]): { geom: string[]; devices: string[] } {
+  const geom: string[] = [];
+  const devices: string[] = [];
+  for (const id of ids) {
+    if (id.startsWith(DEVICE_PREFIX)) devices.push(id.slice(DEVICE_PREFIX.length));
+    else geom.push(id);
+  }
+  return { geom, devices };
+}
+
+/** The ieees whose device is placed on `floorId`. */
+function placedOn(p: Project, floorId: string, devices: string[]): string[] {
+  return devices.filter((ieee) => p.placements[ieee]?.floorId === floorId);
+}
+
+/** Bounding box of the selected walls (curves included), rooms, items, text labels and the
+ * selected devices placed on `floor`; null when none of `ids` is on the floor. */
+export function selectionBounds(p: Project, floor: Floor, ids: string[]): BBox | null {
+  const { geom, devices } = splitSelection(ids);
+  const set = new Set(geom);
+  return bboxOf([
+    ...floor.walls.filter((w) => set.has(w.id)).flatMap(wallPolyline),
+    ...floor.rooms.filter((r) => set.has(r.id)).flatMap(roomPolyline),
+    ...(floor.items ?? []).filter((it) => set.has(it.id)).flatMap(itemCorners),
+    ...(floor.labels ?? []).filter((l) => set.has(l.id)).flatMap((l) => textLabelCorners(l)), // plan 04
+    ...placedOn(p, floor.id, devices).map((ieee) => p.placements[ieee]),
+  ]);
+}
+
+/** True when rotating the selection changes something: any floor geometry, or two or more placed devices. */
+export function rotatableSelection(p: Project, floor: Floor, ids: string[]): boolean {
+  const { geom, devices } = splitSelection(ids);
+  return selectionBounds(p, floor, geom) !== null || placedOn(p, floor.id, devices).length >= 2;
 }
 
 /** Floors shown in the site view at a level: one per visible building that has it. */
@@ -749,6 +788,103 @@ export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt)
       ...(f.labels ? { labels: f.labels.map((l) => (set.has(l.id) ? { ...l, x: l.x + delta.x, y: l.y + delta.y } : l)) } : {}),
     };
   });
+}
+
+/** Translate a whole selection: geometry through `moveItems`, devices placed on the floor by the same delta. */
+export function moveSelection(p: Project, floorId: string, ids: string[], delta: Pt): Project {
+  const { geom, devices } = splitSelection(ids);
+  let next = geom.length ? moveItems(p, floorId, geom, delta) : p;
+  for (const ieee of placedOn(next, floorId, devices)) {
+    const pl = next.placements[ieee];
+    next = updatePlacement(next, ieee, { x: pl.x + delta.x, y: pl.y + delta.y });
+  }
+  return next;
+}
+
+/** cos/sin of `deg`, exact for quarter turns so grid points stay on the grid. */
+function turn(deg: number): { cos: number; sin: number } {
+  switch (wrapDeg(deg)) {
+    case 0:
+      return { cos: 1, sin: 0 };
+    case 90:
+      return { cos: 0, sin: 1 };
+    case 180:
+      return { cos: -1, sin: 0 };
+    case 270:
+      return { cos: 0, sin: -1 };
+    default: {
+      const r = (deg * Math.PI) / 180;
+      return { cos: Math.cos(r), sin: Math.sin(r) };
+    }
+  }
+}
+
+function rotateRoom(r: Room, rot: (pt: Pt) => Pt, deg: number): Room {
+  return {
+    ...r,
+    points: r.points.map((pt) => rot(pt)),
+    ...(r.labelPos ? { labelPos: rot(r.labelPos) } : {}),
+    ...(r.curves ? { curves: r.curves.map((c) => (c ? rot(c) : null)) } : {}),
+    ...(r.roof
+      ? {
+          roof: {
+            ...r.roof,
+            ridgeAngleDeg: wrapDeg(r.roof.ridgeAngleDeg + deg),
+            ...(r.roof.openings ? { openings: r.roof.openings.map((o) => ({ ...o, points: o.points.map((pt) => rot(pt)) })) } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Rotate the selection by `deg` (clockwise on screen, like item rotation) around `center`:
+ * walls (ends, curve control), rooms (points, label, curves, ridge, skylights), items and text
+ * labels (position, rotation) and devices placed on the floor. Unselected walls sharing an
+ * endpoint with a rotated wall keep that end attached; openings keep their offsets.
+ * Returns `p` itself for an empty selection or a whole turn.
+ */
+export function rotateSelection(p: Project, floorId: string, ids: string[], center: Pt, deg: number): Project {
+  if (!ids.length || wrapDeg(deg) === 0) return p;
+  const { cos, sin } = turn(deg);
+  const rot = (pt: Pt): Pt => {
+    const dx = pt.x - center.x;
+    const dy = pt.y - center.y;
+    return { x: center.x + dx * cos - dy * sin, y: center.y + dx * sin + dy * cos };
+  };
+  const { geom, devices } = splitSelection(ids);
+  const set = new Set(geom);
+  let next = mapFloor(p, floorId, (f) => {
+    const anchors = f.walls.filter((w) => set.has(w.id)).flatMap((w) => [w.a, w.b]);
+    const anchored = (pt: Pt) => anchors.some((a) => dist(a, pt) < SAME_POINT);
+    return {
+      ...f,
+      walls: f.walls
+        .map((w) => {
+          if (set.has(w.id)) return { ...w, a: rot(w.a), b: rot(w.b), ...(w.curve ? { curve: rot(w.curve) } : {}) };
+          const fa = anchored(w.a);
+          const fb = anchored(w.b);
+          return fa || fb ? reshapeWall(w, fa ? rot(w.a) : w.a, fb ? rot(w.b) : w.b) : w;
+        })
+        .filter((w) => dist(w.a, w.b) > SAME_POINT),
+      rooms: f.rooms.map((r) => (set.has(r.id) ? rotateRoom(r, rot, deg) : r)),
+      ...(f.items
+        ? { items: f.items.map((it) => (set.has(it.id) ? { ...it, ...rot(it), rotation: wrapDeg(it.rotation + deg) } : it)) }
+        : {}),
+      ...(f.labels // plan 04
+        ? { labels: f.labels.map((l) => (set.has(l.id) ? { ...l, ...rot(l), rotation: wrapDeg(l.rotation + deg) } : l)) }
+        : {}),
+    };
+  });
+  for (const ieee of placedOn(next, floorId, devices)) next = updatePlacement(next, ieee, rot(next.placements[ieee]));
+  return next;
+}
+
+/** `rotateSelection` around the center of the selection's bounding box; `p` itself when nothing rotates. */
+export function rotateSelectionInPlace(p: Project, floorId: string, ids: string[], deg: number): Project {
+  const floor = getFloor(p, floorId);
+  if (!floor || !rotatableSelection(p, floor, ids)) return p;
+  return rotateSelection(p, floorId, ids, bboxCenter(selectionBounds(p, floor, ids)!), deg);
 }
 
 function moveRoomVertex(r: Room, i: number, to: Pt): Room {

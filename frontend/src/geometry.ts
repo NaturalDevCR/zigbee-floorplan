@@ -316,6 +316,8 @@ export function unionBBox(a: BBox | null, b: BBox | null): BBox | null {
   };
 }
 
+export const bboxCenter = (b: BBox): Pt => ({ x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 });
+
 export function rectContains(r: BBox, p: Pt): boolean {
   return p.x >= r.minX && p.x <= r.maxX && p.y >= r.minY && p.y <= r.maxY;
 }

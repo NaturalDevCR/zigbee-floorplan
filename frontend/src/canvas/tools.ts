@@ -26,6 +26,7 @@ import {
   addWalls,
   backgroundOrigin,
   DEFAULT_DOOR_WIDTH,
+  DEVICE_PREFIX,
   flipOpening,
   moveItems,
   moveRoomLabel,
@@ -48,6 +49,8 @@ import { DEFAULT_TEXT_SIZE, textLabelCorners, textLabelShown } from "../text-lab
 import type { Floor, Item, ItemType, MaterialId, Project, Pt, Room, TextLabel, Wall } from "../types";
 import type { SnapOptions, SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
+
+export { DEVICE_PREFIX } from "../project/ops";
 
 export type ToolId =
   | "select"
@@ -78,8 +81,6 @@ export type Hit =
   | { kind: "rotate"; id: string }
   | { kind: "ridge"; roomId: string }
   | { kind: "building"; id: string; label: boolean };
-
-export const DEVICE_PREFIX = "dev:";
 
 export interface ToolHost {
   readonly project: Project;
