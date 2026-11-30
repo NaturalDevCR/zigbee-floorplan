@@ -1,4 +1,4 @@
-import type { Opening, Pt, Room, Wall } from "./types";
+import type { Floor, Opening, Pt, Room, Wall } from "./types";
 
 export interface BBox {
   minX: number;
@@ -176,6 +176,31 @@ export function polylineLength(pts: Pt[]): number {
 
 export function wallPolyline(wall: Wall): Pt[] {
   return flattenEdge(wall.a, wall.b, wall.curve);
+}
+
+export const MIN_WALL_HEIGHT = 0.1;
+export const MAX_WALL_HEIGHT = 20;
+
+/** A wall height clamped to [MIN_WALL_HEIGHT, MAX_WALL_HEIGHT]; undefined when `h` is not a
+ * finite number or reaches `floorHeight` (a wall that tall is a full-height wall). */
+export function clampWallHeight(h: unknown, floorHeight: number): number | undefined {
+  if (typeof h !== "number" || !Number.isFinite(h)) return undefined;
+  const v = Math.min(MAX_WALL_HEIGHT, Math.max(MIN_WALL_HEIGHT, h));
+  return v >= floorHeight ? undefined : v;
+}
+
+/** Height of a half wall on `floor`, or null for a full-height wall. */
+export function halfWallHeight(wall: Wall, floor: Pick<Floor, "height">): number | null {
+  return wall.height !== undefined && wall.height < floor.height ? wall.height : null;
+}
+
+/** Measurement label for a half wall ("h 1.0 m", "h 0.85 m"); null for a full-height wall. */
+export function wallHeightLabel(wall: Wall, floor: Pick<Floor, "height">): string | null {
+  const h = halfWallHeight(wall, floor);
+  if (h === null) return null;
+  const r = Math.round(h * 100) / 100;
+  const oneDecimal = Math.abs(r * 10 - Math.round(r * 10)) < 1e-9;
+  return `h ${r.toFixed(oneDecimal ? 1 : 2)} m`;
 }
 
 /** Room outline with curved edges sampled; returns `room.points` itself when no edge is curved. */

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   bboxOf,
+  clampWallHeight,
   controlFromMidpoint,
   curveMidpoint,
   distToSegment,
   doorSymbol,
   flattenEdge,
+  halfWallHeight,
   pointInPolygon,
   polygonArea,
   polylineLength,
@@ -16,6 +18,7 @@ import {
   segIntersect,
   segIntersectPoint,
   wallPolyline,
+  wallHeightLabel,
   wallSegmentsExcludingOpenings,
 } from "../src/geometry";
 
@@ -260,5 +263,41 @@ describe("remapControl", () => {
 
   it("is undefined for a collapsed chord", () => {
     expect(remapControl(p(2, 2), p(0, 0), p(4, 0), p(1, 1), p(1, 1))).toBeUndefined();
+  });
+});
+
+describe("wall height helpers", () => {
+  const w = (height?: number) => ({
+    id: "w", a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick" as const, ...(height === undefined ? {} : { height }),
+  });
+  const floor = { height: 2.7 };
+
+  it("clampWallHeight clamps to [0.1, 20] and drops full-height or non-numeric values", () => {
+    expect(clampWallHeight(1.2, 2.7)).toBe(1.2);
+    expect(clampWallHeight(0.01, 2.7)).toBe(0.1);
+    expect(clampWallHeight(-5, 2.7)).toBe(0.1);
+    expect(clampWallHeight(2.7, 2.7)).toBeUndefined();
+    expect(clampWallHeight(3, 2.7)).toBeUndefined();
+    expect(clampWallHeight(50, 30)).toBe(20);
+    expect(clampWallHeight(50, Infinity)).toBe(20);
+    for (const bad of ["1", null, undefined, true, {}, NaN, Infinity, -Infinity]) {
+      expect(clampWallHeight(bad, 2.7)).toBeUndefined();
+    }
+  });
+
+  it("halfWallHeight is null for a full wall and for one as tall as the floor", () => {
+    expect(halfWallHeight(w(), floor)).toBeNull();
+    expect(halfWallHeight(w(2.7), floor)).toBeNull();
+    expect(halfWallHeight(w(3), floor)).toBeNull();
+    expect(halfWallHeight(w(1), floor)).toBe(1);
+  });
+
+  it("wallHeightLabel formats half walls and skips full ones", () => {
+    expect(wallHeightLabel(w(1), floor)).toBe("h 1.0 m");
+    expect(wallHeightLabel(w(1.1), floor)).toBe("h 1.1 m");
+    expect(wallHeightLabel(w(0.85), floor)).toBe("h 0.85 m");
+    expect(wallHeightLabel(w(1.234), floor)).toBe("h 1.23 m");
+    expect(wallHeightLabel(w(), floor)).toBeNull();
+    expect(wallHeightLabel(w(2.7), floor)).toBeNull();
   });
 });

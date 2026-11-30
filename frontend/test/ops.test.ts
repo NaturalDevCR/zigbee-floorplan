@@ -32,6 +32,7 @@ import {
   setRoomEdgeCurve,
   setRoomRoof,
   setWallCurve,
+  setWallHeight,
   setWallLength,
   unplaceDevice,
   updateFloor,
@@ -1168,5 +1169,84 @@ describe("setWallLength", () => {
     for (const bad of [Number.NaN, Infinity, -Infinity, 0, -2, 0.001]) {
       expect(setWallLength(project, floorId, ids[0], bad)).toBe(project);
     }
+  });
+});
+
+describe("half walls", () => {
+  const raw = (height: unknown, floorHeight = 2.7) => ({
+    version: 1,
+    buildings: [{ id: "b", name: "B" }],
+    floors: [{
+      id: "f", buildingId: "b", name: "G", level: 0, elevation: 0, height: floorHeight, slab: "slab_concrete", rooms: [],
+      walls: [{ id: "w", a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick", height }],
+    }],
+    placements: {},
+  });
+  const loaded = (height: unknown, floorHeight?: number) => normalizeProject(raw(height, floorHeight)).floors[0].walls[0];
+
+  it("normalize keeps a valid height", () => {
+    expect(loaded(1.2).height).toBe(1.2);
+  });
+
+  it("normalize clamps tiny and negative heights to 0.1 m", () => {
+    expect(loaded(0.01).height).toBe(0.1);
+    expect(loaded(-3).height).toBe(0.1);
+  });
+
+  it("normalize drops heights at or above the floor height", () => {
+    expect("height" in loaded(2.7)).toBe(false);
+    expect("height" in loaded(50)).toBe(false);
+  });
+
+  it("normalize caps heights at 20 m on very tall floors", () => {
+    expect(loaded(50, 30).height).toBe(20);
+  });
+
+  it("normalize drops hostile heights without throwing", () => {
+    for (const v of ["1", null, true, {}, [], NaN, Infinity]) expect("height" in loaded(v)).toBe(false);
+  });
+
+  it("old projects without wall heights load unchanged", () => {
+    const old = raw(undefined);
+    delete (old.floors[0].walls[0] as Record<string, unknown>).height;
+    const wall = normalizeProject(JSON.parse(JSON.stringify(old))).floors[0].walls[0];
+    expect(wall).toEqual({ id: "w", a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick" });
+  });
+
+  it("setWallHeight sets, clamps and clears heights on every listed wall", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [
+      { a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick" },
+      { a: p(4, 0), b: p(4, 4), thickness: 0.1, material: "brick" },
+      { a: p(4, 4), b: p(0, 4), thickness: 0.1, material: "brick" },
+    ]);
+    const p2 = setWallHeight(p1, floorId, ids.slice(0, 2), 1);
+    expect(p2.floors[0].walls.map((w) => w.height)).toEqual([1, 1, undefined]);
+    expect("height" in p2.floors[0].walls[2]).toBe(false);
+    expect(setWallHeight(p2, floorId, [ids[0]], 0.01).floors[0].walls[0].height).toBe(0.1);
+    const cleared = setWallHeight(p2, floorId, ids, undefined);
+    expect(cleared.floors[0].walls.every((w) => !("height" in w))).toBe(true);
+    // at or above the floor's height (2.7) is a full wall
+    const full = setWallHeight(p2, floorId, [ids[0]], 3);
+    expect("height" in full.floors[0].walls[0]).toBe(false);
+    expect(full.floors[0].walls[1].height).toBe(1);
+  });
+
+  it("setWallHeight returns the same project when nothing changes (no empty undo step)", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick" }]);
+    expect(setWallHeight(p1, floorId, ids, undefined)).toBe(p1);
+    const p2 = setWallHeight(p1, floorId, ids, 1.2);
+    expect(setWallHeight(p2, floorId, ids, 1.2)).toBe(p2);
+    expect(setWallHeight(p2, "nope", ids, 1)).toBe(p2);
+  });
+
+  it("moving and duplicating keep a wall's height", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick" }]);
+    const p2 = setWallHeight(p1, floorId, ids, 1);
+    expect(moveItems(p2, floorId, ids, p(1, 1)).floors[0].walls[0].height).toBe(1);
+    const dup = duplicateFloor(p2, floorId);
+    expect(dup.project.floors.find((f) => f.id === dup.floorId)!.walls[0].height).toBe(1);
   });
 });

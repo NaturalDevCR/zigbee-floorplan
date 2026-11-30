@@ -25,6 +25,8 @@ export interface Wall {
   openings?: Opening[];
   /** quadratic Bézier control point (world coords); absent = straight */
   curve?: Pt;
+  /** meters above the floor; absent = full height (the floor's `height`) */
+  height?: number;
 }
 
 export interface Opening {

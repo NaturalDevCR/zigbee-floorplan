@@ -1,4 +1,4 @@
-import { add, bboxOf, dist, remapControl, roomPolyline, unionBBox, wallPolyline } from "../geometry";
+import { add, bboxOf, clampWallHeight, dist, remapControl, roomPolyline, unionBBox, wallPolyline } from "../geometry";
 import { ITEM_CATALOG, isItemType, itemCorners } from "../items";
 import { isMaterialId } from "../materials";
 import { pruneSkylights } from "../roof";
@@ -354,6 +354,26 @@ export function updateWalls(
       return patch.a || patch.b ? reshapeWall({ ...merged, a: w.a, b: w.b }, merged.a, merged.b) : merged;
     }),
   }));
+}
+
+/** Sets (number) or clears (undefined) the height of walls; a height at or above the floor's
+ * height clears it (full wall). Returns `p` itself when no wall changes. */
+export function setWallHeight(p: Project, floorId: string, ids: string[], height: number | undefined): Project {
+  const floor = getFloor(p, floorId);
+  if (!floor) return p;
+  const h = clampWallHeight(height, floor.height);
+  const set = new Set(ids);
+  let changed = false;
+  const walls = floor.walls.map((w) => {
+    if (!set.has(w.id) || w.height === h) return w;
+    changed = true;
+    if (h === undefined) {
+      const { height: _drop, ...rest } = w;
+      return rest;
+    }
+    return { ...w, height: h };
+  });
+  return changed ? mapFloor(p, floorId, (f) => ({ ...f, walls })) : p;
 }
 
 const freshOpenings = (openings: Opening[]): Opening[] => openings.map((o) => ({ ...o, id: newId() }));
@@ -737,7 +757,7 @@ function normOpening(raw: unknown): Opening | null {
   return { id: str(o.id, newId()), offset, width, material: isMaterialId(o.material) ? o.material : "wood", swing };
 }
 
-function normWall(raw: unknown): Wall | null {
+function normWall(raw: unknown, floorHeight: number): Wall | null {
   const w = obj(raw);
   if (!isPt(w.a) || !isPt(w.b) || dist(w.a, w.b) <= SAME_POINT) return null;
   const wall: Wall = {
@@ -748,6 +768,8 @@ function normWall(raw: unknown): Wall | null {
     material: isMaterialId(w.material) ? w.material : "drywall",
   };
   if (isPt(w.curve)) wall.curve = { x: w.curve.x, y: w.curve.y };
+  const height = clampWallHeight(w.height, floorHeight);
+  if (height !== undefined) wall.height = height;
   const length = dist(wall.a, wall.b);
   const openings: Opening[] = [];
   if (Array.isArray(w.openings)) {
@@ -860,15 +882,16 @@ function normFloor(raw: unknown, index: number): Floor | null {
   const f = obj(raw);
   if (typeof f.id !== "string" || !f.id) return null;
   const level = num(f.level, index);
+  const height = Math.max(1, num(f.height, DEFAULT_FLOOR_HEIGHT));
   const floor: Floor = {
     id: f.id,
     buildingId: str(f.buildingId, ""),
     name: str(f.name, `Floor ${index + 1}`),
     level,
     elevation: num(f.elevation, level * DEFAULT_FLOOR_HEIGHT),
-    height: Math.max(1, num(f.height, DEFAULT_FLOOR_HEIGHT)),
+    height,
     slab: isMaterialId(f.slab) ? (f.slab as MaterialId) : "slab_concrete",
-    walls: Array.isArray(f.walls) ? f.walls.map(normWall).filter((w): w is Wall => !!w) : [],
+    walls: Array.isArray(f.walls) ? f.walls.map((w) => normWall(w, height)).filter((w): w is Wall => !!w) : [],
     rooms: Array.isArray(f.rooms) ? f.rooms.map(normRoom).filter((r): r is Room => !!r) : [],
   };
   const bg = normBackground(f.background);
