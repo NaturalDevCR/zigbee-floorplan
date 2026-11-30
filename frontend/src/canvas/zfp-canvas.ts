@@ -364,7 +364,7 @@ export class ZfpCanvas extends LitElement {
   private contentBox() {
     let box: ReturnType<typeof bboxOf> = null;
     for (const { floor: f, dx, dy } of this.viewLayers()) {
-      const pts = [...f.walls.flatMap((w) => [w.a, w.b]), ...f.rooms.flatMap((r) => r.points), ...(f.items ?? []).flatMap(itemCorners)];
+      const pts = [...f.walls.flatMap(wallPolyline), ...f.rooms.flatMap(roomPolyline), ...(f.items ?? []).flatMap(itemCorners)];
       pts.push(...Object.values(this.shown.placements).filter((p) => p.floorId === f.id));
       if (f.background && this.layers.background && f.background.visible) {
         const bg = f.background;

@@ -13,6 +13,7 @@ import {
   roomLabelAnchor,
   roomPolyline,
   sub,
+  wallPolyline,
 } from "../geometry";
 import { ITEM_CATALOG, itemCorners } from "../items";
 import {
@@ -476,13 +477,13 @@ export class SelectTool implements Tool {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "d") {
       const walls = host.floor.walls.filter((w) => sel.includes(w.id));
       if (!walls.length) return false;
-      const off = host.gridSize * 2;
+      const off = { x: host.gridSize * 2, y: host.gridSize * 2 };
       let ids: string[] = [];
       host.commit((p) => {
         const res = addWalls(
           p,
           host.floor.id,
-          walls.map((w) => ({ ...w, a: { x: w.a.x + off, y: w.a.y + off }, b: { x: w.b.x + off, y: w.b.y + off } })),
+          walls.map((w) => ({ ...w, a: add(w.a, off), b: add(w.b, off), ...(w.curve ? { curve: add(w.curve, off) } : {}) })),
         );
         ids = res.ids;
         return res.project;
@@ -523,8 +524,8 @@ function marqueeSelect(host: ToolHost, a: Pt, b: Pt, base: string[]): string[] {
   const maxY = Math.max(a.y, b.y);
   const inside = (p: Pt) => p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
   const ids = new Set(base);
-  for (const w of host.floor.walls) if (inside(w.a) && inside(w.b)) ids.add(w.id);
-  for (const r of host.floor.rooms) if (r.points.every(inside)) ids.add(r.id);
+  for (const w of host.floor.walls) if (wallPolyline(w).every(inside)) ids.add(w.id);
+  for (const r of host.floor.rooms) if (roomPolyline(r).every(inside)) ids.add(r.id);
   for (const it of host.floor.items ?? []) if (itemCorners(it).every(inside)) ids.add(it.id);
   for (const [ieee, pl] of Object.entries(host.project.placements)) {
     if (pl.floorId === host.floor.id && inside(pl)) ids.add(DEVICE_PREFIX + ieee);

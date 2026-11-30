@@ -1,4 +1,4 @@
-import { add, bboxOf, dist, remapControl, unionBBox } from "../geometry";
+import { add, bboxOf, dist, remapControl, roomPolyline, unionBBox, wallPolyline } from "../geometry";
 import { ITEM_CATALOG, isItemType, itemCorners } from "../items";
 import { isMaterialId } from "../materials";
 import { pruneSkylights } from "../roof";
@@ -136,8 +136,8 @@ export function floorsOf(p: Project, buildingId: string | null | undefined): Flo
 /** Bounding box of a floor's geometry, furniture and devices, in the floor's local coordinates. */
 export function floorExtent(p: Project, floor: Floor) {
   return bboxOf([
-    ...floor.walls.flatMap((w) => [w.a, w.b]),
-    ...floor.rooms.flatMap((r) => r.points),
+    ...floor.walls.flatMap(wallPolyline),
+    ...floor.rooms.flatMap(roomPolyline),
     ...(floor.items ?? []).flatMap(itemCorners),
     ...Object.values(p.placements).filter((pl) => pl.floorId === floor.id),
   ]);

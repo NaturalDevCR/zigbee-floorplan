@@ -5,11 +5,14 @@ import {
   addFloor,
   addItem,
   addRoom,
+  addWalls,
   createProject,
   floorExtent,
   moveItems,
   normalizeProject,
   removeItems,
+  setRoomEdgeCurve,
+  setWallCurve,
   updateItem,
 } from "../src/project/ops";
 
@@ -97,6 +100,26 @@ describe("floorExtent", () => {
     expect(box.minY).toBe(0);
     expect(box.maxX).toBeCloseTo(6 + ITEM_CATALOG.sofa.depth / 2);
     expect(box.maxY).toBeCloseTo(Math.max(4, 2 + ITEM_CATALOG.sofa.width / 2));
+  });
+});
+
+describe("floorExtent with curves", () => {
+  it("includes the bulge of a bowed wall", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" }]);
+    const p2 = setWallCurve(p1, floorId, ids[0], p(2, 4));
+    const box = floorExtent(p2, p2.floors[0])!;
+    expect(box.minY).toBeCloseTo(0);
+    expect(box.maxY).toBeCloseTo(2, 1);
+  });
+
+  it("includes the bulge of a bowed room edge", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "Room", [p(0, 0), p(4, 0), p(4, 4), p(0, 4)]);
+    const p2 = setRoomEdgeCurve(p1, floorId, id, 0, p(2, -4));
+    const box = floorExtent(p2, p2.floors[0])!;
+    expect(box.minY).toBeCloseTo(-2, 1);
+    expect(box.maxY).toBeCloseTo(4);
   });
 });
 
