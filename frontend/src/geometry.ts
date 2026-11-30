@@ -1,4 +1,4 @@
-import type { Pt, Room, Wall } from "./types";
+import type { Opening, Pt, Room, Wall } from "./types";
 
 export interface BBox {
   minX: number;
@@ -125,6 +125,41 @@ export function wallSegmentsExcludingOpenings(wall: Wall): { a: Pt; b: Pt }[] {
   }
   if (t < 1) segs.push({ a: lerp(wall.a, wall.b, t), b: wall.b });
   return segs;
+}
+
+export interface DoorSymbol {
+  /** the opening's two ends on the wall, in a→b order */
+  jambs: [Pt, Pt];
+  /** absent for a plain opening (swing "none") */
+  swing: {
+    hinge: Pt;
+    /** free end of the open leaf, perpendicular to the wall */
+    leafEnd: Pt;
+    /** the jamb the leaf closes against */
+    arcStart: Pt;
+    radius: number;
+    /** SVG arc sweep flag that keeps the quarter circle centered on the hinge */
+    sweep: 0 | 1;
+  } | null;
+}
+
+/** Plan-view door symbol: the leaf drawn open at 90° from the hinge jamb, always
+ * swinging into the wall's left side (a→b), plus the arc its free end travels. */
+export function doorSymbol(wall: Wall, o: Opening): DoorSymbol | null {
+  const length = dist(wall.a, wall.b);
+  if (length <= EPS) return null;
+  const halfT = o.width / 2 / length;
+  const p0 = lerp(wall.a, wall.b, Math.max(0, o.offset - halfT));
+  const p1 = lerp(wall.a, wall.b, Math.min(1, o.offset + halfT));
+  if (o.swing === "none") return { jambs: [p0, p1], swing: null };
+  const dir = { x: (wall.b.x - wall.a.x) / length, y: (wall.b.y - wall.a.y) / length };
+  const normal = { x: -dir.y, y: dir.x };
+  const hinge = o.swing === "right" ? p0 : p1;
+  const arcStart = o.swing === "right" ? p1 : p0;
+  const radius = dist(p0, p1);
+  const leafEnd = add(hinge, scale(normal, radius));
+  const sweep = cross(hinge, arcStart, leafEnd) > 0 ? 1 : 0;
+  return { jambs: [p0, p1], swing: { hinge, leafEnd, arcStart, radius, sweep } };
 }
 
 /** Where a room's name/area label sits: the stored labelPos if it's inside the

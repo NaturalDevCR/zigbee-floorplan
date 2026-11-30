@@ -1,12 +1,23 @@
 import { css, html, LitElement, nothing, svg, type PropertyValues, type SVGTemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { bboxOf, dist, distToSegment, lerp, pointInPolygon, polygonArea, roomLabelAnchor, unionBBox } from "../geometry";
+import {
+  bboxOf,
+  dist,
+  distToSegment,
+  doorSymbol,
+  lerp,
+  pointInPolygon,
+  polygonArea,
+  roomLabelAnchor,
+  unionBBox,
+  wallSegmentsExcludingOpenings,
+} from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
 import { MATERIALS } from "../materials";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
 import { buildingExtent, floorsOf, moveRoomLabel, updateBuilding } from "../project/ops";
-import type { Building, Floor, MaterialId, NetworkState, Project, Pt, ZDevice, ZLink } from "../types";
+import type { Building, Floor, MaterialId, NetworkState, Opening, Project, Pt, Wall, ZDevice, ZLink } from "../types";
 import {
   deviceHealth,
   HEALTH_COLOR,
@@ -1017,16 +1028,32 @@ export class ZfpCanvas extends LitElement {
       ${repeat(f.walls, (w) => w.id, (w) => {
         const m = MATERIALS[w.material];
         const glass = m.pattern === "glass";
-        return svg`<line class="wall" x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}
+        const body = wallSegmentsExcludingOpenings(w).map((seg) => svg`<line class="wall" x1=${seg.a.x} y1=${seg.a.y} x2=${seg.b.x} y2=${seg.b.y}
             stroke=${m.color} stroke-width=${Math.max(w.thickness, 2 * px)}></line>
           ${glass
-            ? svg`<line class="wall-glass" x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}
+            ? svg`<line class="wall-glass" x1=${seg.a.x} y1=${seg.a.y} x2=${seg.b.x} y2=${seg.b.y}
                 stroke-width=${Math.max(w.thickness * 0.3, px)}></line>`
             : m.pattern === "dense"
-              ? svg`<line class="wall-core" x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}
+              ? svg`<line class="wall-core" x1=${seg.a.x} y1=${seg.a.y} x2=${seg.b.x} y2=${seg.b.y}
                   stroke-width=${Math.max(w.thickness * 0.25, px)} stroke-dasharray=${`${4 * px} ${3 * px}`}></line>`
-              : nothing}`;
+              : nothing}`);
+        const doors = (w.openings ?? []).map((o) => this.renderOpening(w, o, px));
+        return svg`${body}${doors}`;
       })}`;
+  }
+
+  private renderOpening(wall: Wall, o: Opening, px: number) {
+    const sym = doorSymbol(wall, o);
+    if (!sym) return nothing;
+    const [p0, p1] = sym.jambs;
+    const frame = svg`<line class="door-frame" x1=${p0.x} y1=${p0.y} x2=${p1.x} y2=${p1.y}
+      stroke=${MATERIALS[o.material].color} stroke-width=${Math.max(wall.thickness * 0.5, 2 * px)}></line>`;
+    const sw = sym.swing;
+    if (!sw) return frame;
+    return svg`${frame}
+      <line class="door-panel" x1=${sw.hinge.x} y1=${sw.hinge.y} x2=${sw.leafEnd.x} y2=${sw.leafEnd.y}></line>
+      <path class="door-swing"
+        d=${`M${sw.arcStart.x} ${sw.arcStart.y} A${sw.radius} ${sw.radius} 0 0 ${sw.sweep} ${sw.leafEnd.x} ${sw.leafEnd.y}`}></path>`;
   }
 
   private renderRoomLabels(f: Floor, dx = 0, dy = 0) {
@@ -1387,6 +1414,24 @@ export class ZfpCanvas extends LitElement {
       .wall-glass {
         stroke: color-mix(in srgb, white 85%, transparent);
         stroke-linecap: butt;
+      }
+      .door-frame {
+        stroke-linecap: butt;
+        opacity: 0.6;
+      }
+      .door-panel {
+        stroke: var(--zfp-text);
+        stroke-opacity: 0.7;
+        stroke-width: 1.5px;
+        vector-effect: non-scaling-stroke;
+      }
+      .door-swing {
+        fill: none;
+        stroke: var(--zfp-text);
+        stroke-opacity: 0.4;
+        stroke-width: 1px;
+        stroke-dasharray: 3 3;
+        vector-effect: non-scaling-stroke;
       }
       .wall-core {
         stroke: rgba(0, 0, 0, 0.35);

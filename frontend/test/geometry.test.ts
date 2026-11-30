@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   bboxOf,
   distToSegment,
+  doorSymbol,
   pointInPolygon,
   polygonArea,
   projectOnSegment,
@@ -123,4 +124,61 @@ describe("wallSegmentsExcludingOpenings", () => {
       { a: p(8.5, 0), b: p(10, 0) },
     ]);
   });
+});
+
+/** Center of an SVG elliptical arc with rx = ry = r (SVG 1.1 implementation notes, F.6.5). */
+function arcCenter(from: { x: number; y: number }, to: { x: number; y: number }, r: number, largeArc: 0 | 1, sweep: 0 | 1) {
+  const mx = (from.x - to.x) / 2;
+  const my = (from.y - to.y) / 2;
+  const k2 = Math.max(0, (r * r - mx * mx - my * my) / (mx * mx + my * my));
+  const k = (largeArc === sweep ? -1 : 1) * Math.sqrt(k2);
+  const cx = k * my;
+  const cy = -k * mx;
+  return p(cx + (from.x + to.x) / 2, cy + (from.y + to.y) / 2);
+}
+
+describe("doorSymbol", () => {
+  const door = (swing: "left" | "right" | "none") => ({ id: "o", offset: 0.5, width: 1, material: "wood" as const, swing });
+  const walls = [
+    { id: "h", a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" as const },
+    { id: "v", a: p(1, 5), b: p(1, 1), thickness: 0.1, material: "drywall" as const },
+    { id: "d", a: p(0, 0), b: p(3, 4), thickness: 0.1, material: "drywall" as const },
+  ];
+
+  it("spans the opening between its two jambs", () => {
+    const s = doorSymbol(walls[0], door("none"))!;
+    expect(s.jambs[0].x).toBeCloseTo(1.5);
+    expect(s.jambs[1].x).toBeCloseTo(2.5);
+    expect(s.swing).toBeNull();
+  });
+
+  for (const wall of walls) {
+    for (const swing of ["left", "right"] as const) {
+      it(`draws a quarter-circle swing centered on the hinge (${wall.id}, ${swing})`, () => {
+        const s = doorSymbol(wall, door(swing))!.swing!;
+        const r = 1;
+        const leaf = { x: s.leafEnd.x - s.hinge.x, y: s.leafEnd.y - s.hinge.y };
+        const closed = { x: s.arcStart.x - s.hinge.x, y: s.arcStart.y - s.hinge.y };
+        // leaf has the opening's width and stands perpendicular to the wall
+        expect(Math.hypot(leaf.x, leaf.y)).toBeCloseTo(r);
+        expect(Math.hypot(closed.x, closed.y)).toBeCloseTo(r);
+        expect(leaf.x * closed.x + leaf.y * closed.y).toBeCloseTo(0);
+        expect(s.radius).toBeCloseTo(r);
+        // the SVG arc (large-arc 0 + sweep flag) is centered on the hinge, not its mirror
+        const c = arcCenter(s.arcStart, s.leafEnd, s.radius, 0, s.sweep);
+        expect(c.x).toBeCloseTo(s.hinge.x);
+        expect(c.y).toBeCloseTo(s.hinge.y);
+      });
+    }
+
+    it(`swings both hands into the same side of the wall (${wall.id})`, () => {
+      const l = doorSymbol(wall, door("left"))!.swing!;
+      const r = doorSymbol(wall, door("right"))!.swing!;
+      const dir = { x: wall.b.x - wall.a.x, y: wall.b.y - wall.a.y };
+      const side = (pt: { x: number; y: number }) => Math.sign(dir.x * (pt.y - wall.a.y) - dir.y * (pt.x - wall.a.x));
+      expect(side(l.leafEnd)).toBe(side(r.leafEnd));
+      expect(side(l.leafEnd)).not.toBe(0);
+      expect(l.hinge).not.toEqual(r.hinge);
+    });
+  }
 });

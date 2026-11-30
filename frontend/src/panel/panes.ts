@@ -9,7 +9,7 @@ import type { RfResult } from "../rf/engine";
 import { txDefault } from "../rf/model";
 import { BUILDING_COLORS, floorsOf } from "../project/ops";
 import { getTopology } from "../topology";
-import type { Building, Floor, MaterialId, NetworkState, Placement, Project, RfSettings, Room, Wall, ZDevice } from "../types";
+import type { Building, Floor, MaterialId, NetworkState, Opening, Placement, Project, RfSettings, Room, Wall, ZDevice } from "../types";
 import { deviceHealth, HEALTH_COLOR, isWeakRssi, LQI_WEAK, lqiColor, TYPE_COLOR, TYPE_ICON } from "../ui/device-style";
 import {
   icon,
@@ -46,6 +46,8 @@ export interface PaneContext {
   /** apply an edit (one undo step) */
   edit(fn: (p: Project) => Project): void;
   editWalls(ids: string[], patch: Partial<Wall>): void;
+  editOpening(wallId: string, openingId: string, patch: Partial<Omit<Opening, "id">>): void;
+  removeOpening(wallId: string, openingId: string): void;
   editRoom(id: string, patch: Partial<Room>): void;
   editPlacement(ieee: string, patch: Partial<Placement>): void;
   editFloor(patch: Partial<Floor>): void;
@@ -149,6 +151,32 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
         )}
         <label class="field"><span>${t("inspector.length")}</span><input type="text" readonly .value=${`${fmt(total)} m`} /></label>
       </div>
+    </section>`);
+  }
+  if (walls.length === 1 && (walls[0].openings?.length ?? 0) > 0) {
+    const wall = walls[0];
+    parts.push(html`<section>
+      <div class="section-title">${t("inspector.openings")}</div>
+      ${wall.openings!.map((o) => html`<div class="opening">
+        <label class="field"><span>${t("inspector.material")}</span>
+          ${materialSelect(t, project.settings, o.material, WALL_MATERIALS, (m) => ctx.editOpening(wall.id, o.id, { material: m }), !ctx.canEdit)}
+        </label>
+        <div class="row">
+          ${numberField(t("inspector.width"), o.width, (v) => ctx.editOpening(wall.id, o.id, { width: v }), { min: 0.4, step: 0.1, disabled: !ctx.canEdit })}
+          <label class="field"><span>${t("inspector.swing")}</span>
+            <select ?disabled=${!ctx.canEdit} @change=${(e: Event) =>
+              ctx.editOpening(wall.id, o.id, { swing: (e.target as HTMLSelectElement).value as Opening["swing"] })}>
+              <option value="right" ?selected=${o.swing === "right"}>${t("inspector.swing_right")}</option>
+              <option value="left" ?selected=${o.swing === "left"}>${t("inspector.swing_left")}</option>
+              <option value="none" ?selected=${o.swing === "none"}>${t("inspector.swing_none")}</option>
+            </select>
+          </label>
+        </div>
+        ${ctx.canEdit
+          ? html`<button class="btn small danger" @click=${() => ctx.removeOpening(wall.id, o.id)}>
+              ${icon(mdiDeleteOutline, 16)} ${t("action.remove")}</button>`
+          : nothing}
+      </div>`)}
     </section>`);
   }
   for (const room of rooms) {
