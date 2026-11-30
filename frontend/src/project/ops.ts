@@ -1,4 +1,4 @@
-import { add, bboxOf, dist, unionBBox } from "../geometry";
+import { add, bboxOf, dist, remapControl, unionBBox } from "../geometry";
 import { ITEM_CATALOG, isItemType } from "../items";
 import { isMaterialId } from "../materials";
 import { DEFAULT_RF } from "../rf/model";
@@ -88,8 +88,9 @@ export function refitOpenings(prev: Wall, next: Wall): Opening[] | undefined {
 
 /** `w` with new endpoints and its openings re-fitted to them. */
 function reshapeWall(w: Wall, a: Pt, b: Pt): Wall {
-  const { openings: _drop, ...rest } = w;
-  const next: Wall = { ...rest, a, b };
+  const { openings: _drop, curve: _curve, ...rest } = w;
+  const curve = w.curve && remapControl(w.curve, w.a, w.b, a, b);
+  const next: Wall = curve ? { ...rest, a, b, curve } : { ...rest, a, b };
   const openings = refitOpenings(w, next);
   return openings ? { ...next, openings } : next;
 }
@@ -579,18 +580,29 @@ export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt)
   });
 }
 
+function moveRoomVertex(r: Room, i: number, to: Pt): Room {
+  const points = r.points.map((pt, k) => (k === i ? { ...to } : pt));
+  if (!r.curves) return { ...r, points };
+  const n = r.points.length;
+  const prev = (i - 1 + n) % n;
+  const next = (i + 1) % n;
+  const curves = r.curves.map((c, k) => {
+    if (!c) return c;
+    if (k === prev) return remapControl(c, r.points[prev], r.points[i], r.points[prev], to) ?? null;
+    if (k === i) return remapControl(c, r.points[i], r.points[next], to, r.points[next]) ?? null;
+    return c;
+  });
+  const { curves: _drop, ...rest } = r;
+  return curves.some((c) => c) ? { ...rest, points, curves } : { ...rest, points };
+}
+
 export type VertexRef = { kind: "wall"; id: string; end: "a" | "b" } | { kind: "room"; id: string; index: number };
 
 /** Move a single vertex to an absolute position; coincident wall endpoints follow. */
 export function moveVertex(p: Project, floorId: string, ref: VertexRef, to: Pt): Project {
   return mapFloor(p, floorId, (f) => {
     if (ref.kind === "room") {
-      return {
-        ...f,
-        rooms: f.rooms.map((r) =>
-          r.id === ref.id ? { ...r, points: r.points.map((pt, i) => (i === ref.index ? { ...to } : pt)) } : r,
-        ),
-      };
+      return { ...f, rooms: f.rooms.map((r) => (r.id === ref.id ? moveRoomVertex(r, ref.index, to) : r)) };
     }
     const wall = f.walls.find((w) => w.id === ref.id);
     if (!wall) return f;

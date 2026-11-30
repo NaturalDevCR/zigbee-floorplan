@@ -154,6 +154,20 @@ export const controlFromMidpoint = (a: Pt, b: Pt, m: Pt): Pt => ({
   y: 2 * m.y - (a.y + b.y) / 2,
 });
 
+/** `c` carried by the similarity transform that takes chord a→b onto a2→b2; undefined if a2→b2 is degenerate. */
+export function remapControl(c: Pt, a: Pt, b: Pt, a2: Pt, b2: Pt): Pt | undefined {
+  if (a.x === a2.x && a.y === a2.y && b.x === b2.x && b.y === b2.y) return c;
+  const d2 = sub(b2, a2);
+  if (Math.hypot(d2.x, d2.y) <= 1e-9) return undefined;
+  const d = sub(b, a);
+  const l2 = d.x * d.x + d.y * d.y;
+  if (l2 <= 1e-18) return undefined;
+  const v = sub(c, a);
+  const u = (v.x * d.x + v.y * d.y) / l2;
+  const w = (d.x * v.y - d.y * v.x) / l2;
+  return { x: a2.x + u * d2.x - w * d2.y, y: a2.y + u * d2.y + w * d2.x };
+}
+
 export function wallPolyline(wall: Wall): Pt[] {
   return flattenEdge(wall.a, wall.b, wall.curve);
 }

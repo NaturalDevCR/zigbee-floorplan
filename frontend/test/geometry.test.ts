@@ -9,6 +9,7 @@ import {
   pointInPolygon,
   polygonArea,
   projectOnSegment,
+  remapControl,
   roomLabelAnchor,
   roomPolyline,
   segIntersect,
@@ -228,5 +229,28 @@ describe("curves", () => {
     const w = { id: "w", a: p(0, 0), b: p(3, 0), thickness: 0.1, material: "drywall" as const };
     expect(wallPolyline(w)).toEqual([p(0, 0), p(3, 0)]);
     expect(wallPolyline({ ...w, curve: p(1.5, 1) })).toHaveLength(13);
+  });
+});
+
+describe("remapControl", () => {
+  it("returns the same point when the chord is unchanged", () => {
+    const c = p(2, 2);
+    expect(remapControl(c, p(0, 0), p(4, 0), p(0, 0), p(4, 0))).toBe(c);
+  });
+
+  it("scales the bow with the chord", () => {
+    expect(remapControl(p(2, 2), p(0, 0), p(4, 0), p(0, 0), p(8, 0))).toEqual(p(4, 4));
+  });
+
+  it("rotates the bow with the chord", () => {
+    expect(remapControl(p(2, 2), p(0, 0), p(4, 0), p(0, 0), p(0, 4))).toEqual(p(-2, 2));
+  });
+
+  it("translates with the chord", () => {
+    expect(remapControl(p(2, 2), p(0, 0), p(4, 0), p(1, 3), p(5, 3))).toEqual(p(3, 5));
+  });
+
+  it("is undefined for a collapsed chord", () => {
+    expect(remapControl(p(2, 2), p(0, 0), p(4, 0), p(1, 1), p(1, 1))).toBeUndefined();
   });
 });

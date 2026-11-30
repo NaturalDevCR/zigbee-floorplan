@@ -760,6 +760,66 @@ describe("curves", () => {
     expect(q.floors[0].rooms[0].curves).toEqual([p(2, 0), null, null, null]);
   });
 
+  it("moveVertex keeps a curved wall's bow in proportion", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" }]);
+    const q = setWallCurve(p1, floorId, ids[0], p(2, 2));
+    const ref = { kind: "wall" as const, id: ids[0], end: "b" as const };
+    expect(moveVertex(q, floorId, ref, p(8, 0)).floors[0].walls[0].curve).toEqual(p(4, 4));
+    expect(moveVertex(q, floorId, ref, p(0, 4)).floors[0].walls[0].curve).toEqual(p(-2, 2));
+  });
+
+  it("moveVertex remaps a welded curved wall", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [
+      { a: p(-4, 0), b: p(0, 0), thickness: 0.1, material: "drywall" },
+      { a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" },
+    ]);
+    const q = setWallCurve(p1, floorId, ids[1], p(2, 2));
+    const out = moveVertex(q, floorId, { kind: "wall", id: ids[0], end: "b" }, p(-2, 0)).floors[0].walls;
+    expect(out[0].b).toEqual(p(-2, 0));
+    expect(out[1].a).toEqual(p(-2, 0));
+    expect(out[1].curve).toEqual(p(1, 3));
+  });
+
+  it("updateWalls remaps the curve when endpoints are patched", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" }]);
+    const q = setWallCurve(p1, floorId, ids[0], p(2, 2));
+    expect(updateWalls(q, floorId, ids, { b: p(8, 0) }).floors[0].walls[0].curve).toEqual(p(4, 4));
+  });
+
+  it("moveVertex on a room remaps both curved edges at that vertex", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "R", [p(0, 0), p(2, 0), p(2, 2), p(0, 2)]);
+    let q = setRoomEdgeCurve(p1, floorId, id, 0, p(1, -1));
+    q = setRoomEdgeCurve(q, floorId, id, 1, p(3, 1));
+    const r = moveVertex(q, floorId, { kind: "room", id, index: 1 }, p(4, 0)).floors[0].rooms[0];
+    expect(r.points[1]).toEqual(p(4, 0));
+    expect(r.curves).toEqual([p(2, -2), p(4, 2), null, null]);
+  });
+
+  it("moveVertex on a room remaps the wrap-around edge", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "R", [p(0, 0), p(2, 0), p(2, 2), p(0, 2)]);
+    const q = setRoomEdgeCurve(p1, floorId, id, 3, p(-1, 1));
+    const r = moveVertex(q, floorId, { kind: "room", id, index: 0 }, p(0, -2)).floors[0].rooms[0];
+    expect(r.curves).toEqual([null, null, null, p(-2, 0)]);
+  });
+
+  it("moveItems remaps the curve of a wall that follows a moved neighbour", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [
+      { a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" },
+      { a: p(4, 0), b: p(8, 0), thickness: 0.1, material: "drywall" },
+    ]);
+    const q = setWallCurve(p1, floorId, ids[1], p(6, 2));
+    const out = moveItems(q, floorId, [ids[0]], p(-4, 0)).floors[0].walls;
+    expect(out[0].curve).toBeUndefined();
+    expect(out[1].a).toEqual(p(0, 0));
+    expect(out[1].curve).toEqual(p(4, 4));
+  });
+
   it("duplicateFloor copies curves", () => {
     const { project, floorId } = withFloor();
     const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" }]);
