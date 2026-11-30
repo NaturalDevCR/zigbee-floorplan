@@ -260,8 +260,14 @@ export function duplicateFloor(p: Project, floorId: string): { project: Project;
       ...w,
       id: newId(),
       ...(w.openings ? { openings: freshOpenings(w.openings) } : {}),
+      ...(w.curve ? { curve: { ...w.curve } } : {}),
     })),
-    rooms: src.rooms.map((r) => ({ ...r, id: newId(), points: r.points.map((pt) => ({ ...pt })) })),
+    rooms: src.rooms.map((r) => ({
+      ...r,
+      id: newId(),
+      points: r.points.map((pt) => ({ ...pt })),
+      ...(r.curves ? { curves: r.curves.map((c) => (c ? { ...c } : null)) } : {}),
+    })),
     ...(src.items ? { items: src.items.map((it) => ({ ...it, id: newId() })) } : {}),
   };
   return { project: { ...p, floors: sortFloors([...p.floors, copy]) }, floorId: copy.id };
@@ -335,7 +341,7 @@ export function addOpening(
 ): { project: Project; id: string | null } {
   const floor = getFloor(p, floorId);
   const wall = floor?.walls.find((w) => w.id === wallId);
-  if (!wall) return { project: p, id: null };
+  if (!wall || wall.curve) return { project: p, id: null };
   const width = patch.width ?? DEFAULT_DOOR_WIDTH;
   const length = dist(wall.a, wall.b);
   if (width + 0.1 > length) return { project: p, id: null };
@@ -409,6 +415,37 @@ export function updateRoom(p: Project, floorId: string, id: string, patch: Parti
   }));
 }
 
+export function setWallCurve(p: Project, floorId: string, wallId: string, control: Pt | undefined): Project {
+  const wall = getFloor(p, floorId)?.walls.find((w) => w.id === wallId);
+  if (!wall || (control && wall.openings?.length)) return p;
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    walls: f.walls.map((w) => {
+      if (w.id !== wallId) return w;
+      if (!control) {
+        const { curve: _drop, ...rest } = w;
+        return rest;
+      }
+      return { ...w, curve: { ...control } };
+    }),
+  }));
+}
+
+export function setRoomEdgeCurve(p: Project, floorId: string, roomId: string, edge: number, control: Pt | undefined): Project {
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    rooms: f.rooms.map((r) => {
+      if (r.id !== roomId || edge < 0 || edge >= r.points.length) return r;
+      const curves = r.points.map((_, i) => (i === edge ? (control ? { ...control } : null) : (r.curves?.[i] ?? null)));
+      if (!curves.some((c) => c)) {
+        const { curves: _drop, ...rest } = r;
+        return rest;
+      }
+      return { ...r, curves };
+    }),
+  }));
+}
+
 export function addItem(p: Project, floorId: string, type: ItemType, at: Pt, name: string): { project: Project; id: string } {
   const def = ITEM_CATALOG[type];
   const item: Item = { id: newId(), type, name, x: at.x, y: at.y, width: def.width, depth: def.depth, rotation: 0 };
@@ -458,7 +495,7 @@ export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt)
     return {
       ...f,
       walls: f.walls.map((w) => {
-        if (set.has(w.id)) return { ...w, a: add(w.a, delta), b: add(w.b, delta) };
+        if (set.has(w.id)) return { ...w, a: add(w.a, delta), b: add(w.b, delta), ...(w.curve ? { curve: add(w.curve, delta) } : {}) };
         const fa = follows(w.a);
         const fb = follows(w.b);
         if (!fa && !fb) return w;
@@ -470,6 +507,7 @@ export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt)
               ...r,
               points: r.points.map((pt) => add(pt, delta)),
               ...(r.labelPos ? { labelPos: add(r.labelPos, delta) } : {}),
+              ...(r.curves ? { curves: r.curves.map((c) => (c ? add(c, delta) : null)) } : {}),
             }
           : r,
       ),
@@ -560,6 +598,7 @@ function normWall(raw: unknown): Wall | null {
     thickness: Math.max(0.02, num(w.thickness, DEFAULT_WALL_THICKNESS)),
     material: isMaterialId(w.material) ? w.material : "drywall",
   };
+  if (isPt(w.curve)) wall.curve = { x: w.curve.x, y: w.curve.y };
   const length = dist(wall.a, wall.b);
   const openings: Opening[] = [];
   if (Array.isArray(w.openings)) {
@@ -571,6 +610,7 @@ function normWall(raw: unknown): Wall | null {
     }
   }
   if (openings.length) wall.openings = openings;
+  if (wall.openings && wall.curve) delete wall.curve;
   return wall;
 }
 
@@ -580,6 +620,10 @@ function normRoom(raw: unknown): Room | null {
   if (points.length < 3) return null;
   const room: Room = { id: str(r.id, newId()), name: str(r.name, ""), points };
   if (isPt(r.labelPos)) room.labelPos = { x: r.labelPos.x, y: r.labelPos.y };
+  if (Array.isArray(r.curves) && r.curves.length === points.length) {
+    const curves = r.curves.map((c) => (isPt(c) ? { x: c.x, y: c.y } : null));
+    if (curves.some((c) => c)) room.curves = curves;
+  }
   return room;
 }
 

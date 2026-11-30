@@ -26,6 +26,8 @@ import {
   setBackground,
   setBackgroundCrop,
   setGhostFloor,
+  setRoomEdgeCurve,
+  setWallCurve,
   unplaceDevice,
   updateFloor,
   updateOpening,
@@ -706,5 +708,90 @@ describe("door openings", () => {
       ];
       expect(normalizeProject(raw).floors[0].walls[0].openings?.map((o) => o.id)).toEqual(["ok"]);
     });
+  });
+});
+
+describe("curves", () => {
+  it("curves and straightens a wall", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" }]);
+    const p2 = setWallCurve(p1, floorId, ids[0], p(2, 2));
+    expect(p2.floors[0].walls[0].curve).toEqual(p(2, 2));
+    const p3 = setWallCurve(p2, floorId, ids[0], undefined);
+    expect("curve" in p3.floors[0].walls[0]).toBe(false);
+  });
+
+  it("refuses to curve a wall that has a door", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" }]);
+    const { project: p2 } = addOpening(p1, floorId, ids[0], 0.5);
+    expect(setWallCurve(p2, floorId, ids[0], p(2, 2))).toBe(p2);
+  });
+
+  it("refuses to add a door to a curved wall", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" }]);
+    const p2 = setWallCurve(p1, floorId, ids[0], p(2, 2));
+    expect(addOpening(p2, floorId, ids[0], 0.5)).toEqual({ project: p2, id: null });
+  });
+
+  it("curves one room edge and drops the array once all edges are straight", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "R", [p(0, 0), p(2, 0), p(2, 2), p(0, 2)]);
+    const p2 = setRoomEdgeCurve(p1, floorId, id, 1, p(3, 1));
+    expect(p2.floors[0].rooms[0].curves).toEqual([null, p(3, 1), null, null]);
+    const p3 = setRoomEdgeCurve(p2, floorId, id, 1, undefined);
+    expect(p3.floors[0].rooms[0].curves).toBeUndefined();
+  });
+
+  it("moveItems shifts curve control points with the geometry", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" }]);
+    const { project: p2, id } = addRoom(p1, floorId, "R", [p(0, 0), p(2, 0), p(2, 2), p(0, 2)]);
+    let q = setWallCurve(p2, floorId, ids[0], p(2, 2));
+    q = setRoomEdgeCurve(q, floorId, id, 0, p(1, -1));
+    q = moveItems(q, floorId, [ids[0], id], p(1, 1));
+    expect(q.floors[0].walls[0].curve).toEqual(p(3, 3));
+    expect(q.floors[0].rooms[0].curves).toEqual([p(2, 0), null, null, null]);
+  });
+
+  it("duplicateFloor copies curves", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" }]);
+    const { project: p2, id } = addRoom(p1, floorId, "R", [p(0, 0), p(2, 0), p(2, 2), p(0, 2)]);
+    let q = setWallCurve(p2, floorId, ids[0], p(2, 2));
+    q = setRoomEdgeCurve(q, floorId, id, 3, p(-1, 1));
+    const { project: dup, floorId: copyId } = duplicateFloor(q, floorId);
+    const copy = dup.floors.find((f) => f.id === copyId)!;
+    expect(copy.walls[0].curve).toEqual(p(2, 2));
+    expect(copy.rooms[0].curves).toEqual([null, null, null, p(-1, 1)]);
+  });
+
+  it("round-trips curves and rejects malformed ones in normalizeProject", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" }]);
+    const { project: p2, id } = addRoom(p1, floorId, "R", [p(0, 0), p(2, 0), p(2, 2), p(0, 2)]);
+    let q = setWallCurve(p2, floorId, ids[0], p(2, 2));
+    q = setRoomEdgeCurve(q, floorId, id, 2, p(1, 3));
+    const ok = normalizeProject(JSON.parse(JSON.stringify(q)));
+    expect(ok.floors[0].walls[0].curve).toEqual(p(2, 2));
+    expect(ok.floors[0].rooms[0].curves).toEqual([null, null, p(1, 3), null]);
+    const raw = JSON.parse(JSON.stringify(q));
+    raw.floors[0].walls[0].curve = { x: "a" };
+    raw.floors[0].rooms[0].curves = [null, null];
+    const bad = normalizeProject(raw);
+    expect(bad.floors[0].walls[0].curve).toBeUndefined();
+    expect(bad.floors[0].rooms[0].curves).toBeUndefined();
+  });
+
+  it("normalizeProject drops a curve from a wall that has openings", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" }]);
+    const { project: p2 } = addOpening(p1, floorId, ids[0], 0.5);
+    const raw = JSON.parse(JSON.stringify(p2));
+    raw.floors[0].walls[0].curve = { x: 2, y: 2 };
+    const out = normalizeProject(raw).floors[0].walls[0];
+    expect(out.openings).toHaveLength(1);
+    expect(out.curve).toBeUndefined();
   });
 });
