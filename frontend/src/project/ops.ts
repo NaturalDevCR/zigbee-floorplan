@@ -180,6 +180,16 @@ export function setBackground(p: Project, floorId: string, bg: FloorBackground |
   });
 }
 
+export function setBackgroundCrop(p: Project, floorId: string, crop: FloorBackground["crop"] | undefined): Project {
+  return mapFloor(p, floorId, (f) => {
+    if (!f.background) return f;
+    const background = { ...f.background };
+    if (crop) background.crop = { ...crop };
+    else delete background.crop;
+    return { ...f, background };
+  });
+}
+
 // ---------- walls & rooms ----------
 
 export function addWalls(
@@ -361,14 +371,28 @@ function normRoom(raw: unknown): Room | null {
   return room;
 }
 
+function normCrop(raw: unknown, width: number, height: number): FloorBackground["crop"] | undefined {
+  const c = obj(raw);
+  const x = num(c.x, NaN);
+  const y = num(c.y, NaN);
+  const w = num(c.w, NaN);
+  const h = num(c.h, NaN);
+  if (![x, y, w, h].every(Number.isFinite)) return undefined;
+  if (w <= 0 || h <= 0) return undefined;
+  if (x < 0 || y < 0 || x + w > width + 1e-6 || y + h > height + 1e-6) return undefined;
+  return { x, y, w, h };
+}
+
 function normBackground(raw: unknown): FloorBackground | undefined {
   const b = obj(raw);
   if (typeof b.imageId !== "string" || !/^[0-9a-f]{32}$/.test(b.imageId)) return undefined;
   if (!(num(b.width, 0) > 0) || !(num(b.height, 0) > 0)) return undefined;
-  return {
+  const width = num(b.width, 0);
+  const height = num(b.height, 0);
+  const bg: FloorBackground = {
     imageId: b.imageId,
-    width: num(b.width, 0),
-    height: num(b.height, 0),
+    width,
+    height,
     x: num(b.x, 0),
     y: num(b.y, 0),
     scale: num(b.scale, 0.01) > 0 ? num(b.scale, 0.01) : 0.01,
@@ -376,6 +400,9 @@ function normBackground(raw: unknown): FloorBackground | undefined {
     opacity: Math.min(1, Math.max(0, num(b.opacity, 0.5))),
     visible: b.visible !== false,
   };
+  const crop = normCrop(b.crop, width, height);
+  if (crop) bg.crop = crop;
+  return bg;
 }
 
 function normFloor(raw: unknown, index: number): Floor | null {

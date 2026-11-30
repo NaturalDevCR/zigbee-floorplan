@@ -19,6 +19,8 @@ import {
   placeDevice,
   removeFloor,
   removeItems,
+  setBackground,
+  setBackgroundCrop,
   unplaceDevice,
   updateFloor,
   updateWalls,
@@ -313,5 +315,46 @@ describe("room labels", () => {
     const normalized = normalizeProject(raw);
     expect(normalized.floors[0].rooms[0].labelPos).toBeUndefined();
     expect(normalized.floors[0].rooms[0].id).toBe(id);
+  });
+});
+
+describe("background crop", () => {
+  function withBackground() {
+    const { project, floorId } = withFloor();
+    const next = setBackground(project, floorId, {
+      imageId: "a".repeat(32),
+      width: 1000,
+      height: 800,
+      x: 0,
+      y: 0,
+      scale: 0.01,
+      rotation: 0,
+      opacity: 0.5,
+      visible: true,
+    });
+    return { project: next, floorId };
+  }
+
+  it("sets and clears a crop rect", () => {
+    const { project, floorId } = withBackground();
+    const cropped = setBackgroundCrop(project, floorId, { x: 10, y: 20, w: 300, h: 200 });
+    expect(cropped.floors[0].background?.crop).toEqual({ x: 10, y: 20, w: 300, h: 200 });
+    const cleared = setBackgroundCrop(cropped, floorId, undefined);
+    expect(cleared.floors[0].background?.crop).toBeUndefined();
+  });
+
+  it("round-trips crop through normalizeProject", () => {
+    const { project, floorId } = withBackground();
+    const cropped = setBackgroundCrop(project, floorId, { x: 10, y: 20, w: 300, h: 200 });
+    const normalized = normalizeProject(JSON.parse(JSON.stringify(cropped)));
+    expect(normalized.floors[0].background?.crop).toEqual({ x: 10, y: 20, w: 300, h: 200 });
+  });
+
+  it("normalizeProject drops a crop with a non-positive size", () => {
+    const { project, floorId } = withBackground();
+    const cropped = setBackgroundCrop(project, floorId, { x: 10, y: 20, w: 0, h: 200 });
+    const raw = JSON.parse(JSON.stringify(cropped));
+    const normalized = normalizeProject(raw);
+    expect(normalized.floors[0].background?.crop).toBeUndefined();
   });
 });

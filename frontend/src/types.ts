@@ -44,6 +44,8 @@ export interface FloorBackground {
   rotation: number;
   opacity: number;
   visible: boolean;
+  /** image-pixel-space crop rect; absent = full image */
+  crop?: { x: number; y: number; w: number; h: number };
 }
 
 /** A building or zone; its floors use local coordinates offset by (x, y) on the site. */
