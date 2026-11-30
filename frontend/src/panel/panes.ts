@@ -1,13 +1,13 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { DEVICE_DRAG_TYPE } from "../canvas/zfp-canvas";
 import { DEVICE_PREFIX } from "../canvas/tools";
-import { dist, halfWallHeight, MIN_WALL_HEIGHT, polygonArea, polylineLength, roomPolyline, wallPolyline } from "../geometry";
+import { dist, doorOpenSide, halfWallHeight, MIN_WALL_HEIGHT, polygonArea, polylineLength, roomPolyline, sideArrow, wallPolyline } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
 import { MATERIALS, SLAB_MATERIALS, WALL_MATERIALS, materialDb } from "../materials";
 import { BANDS } from "../rf/colormap";
 import type { RfResult } from "../rf/engine";
 import { txDefault } from "../rf/model";
-import { BUILDING_COLORS, floorsOf, MIN_OPENING_WIDTH, MIN_WALL_LENGTH, setWallHeight } from "../project/ops";
+import { BUILDING_COLORS, flipOpening, floorsOf, MIN_OPENING_WIDTH, MIN_WALL_LENGTH, setWallHeight } from "../project/ops";
 import { getTopology } from "../topology";
 import { ITEM_CATALOG } from "../items";
 import type {
@@ -207,26 +207,35 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
     const wall = walls[0];
     parts.push(html`<section>
       <div class="section-title">${t("inspector.openings")}</div>
-      ${wall.openings!.map((o) => html`<div class="opening">
-        <label class="field"><span>${t("inspector.material")}</span>
-          ${materialSelect(t, project.settings, o.material, WALL_MATERIALS, (m) => ctx.editOpening(wall.id, o.id, { material: m }), !ctx.canEdit)}
-        </label>
-        <div class="row">
-          ${numberField(t("inspector.width"), o.width, (v) => ctx.editOpening(wall.id, o.id, { width: v }), { min: MIN_OPENING_WIDTH, step: 0.1, disabled: !ctx.canEdit })}
-          <label class="field"><span>${t("inspector.swing")}</span>
-            <select ?disabled=${!ctx.canEdit} @change=${(e: Event) =>
-              ctx.editOpening(wall.id, o.id, { swing: (e.target as HTMLSelectElement).value as Opening["swing"] })}>
-              <option value="right" ?selected=${o.swing === "right"}>${t("inspector.swing_right")}</option>
-              <option value="left" ?selected=${o.swing === "left"}>${t("inspector.swing_left")}</option>
-              <option value="none" ?selected=${o.swing === "none"}>${t("inspector.swing_none")}</option>
-            </select>
+      ${wall.openings!.map((o) => {
+        const side = doorOpenSide(wall, o);
+        return html`<div class="opening">
+          <label class="field"><span>${t("inspector.material")}</span>
+            ${materialSelect(t, project.settings, o.material, WALL_MATERIALS, (m) => ctx.editOpening(wall.id, o.id, { material: m }), !ctx.canEdit)}
           </label>
-        </div>
-        ${ctx.canEdit
-          ? html`<button class="btn small danger" @click=${() => ctx.removeOpening(wall.id, o.id)}>
-              ${icon(mdiDeleteOutline, 16)} ${t("action.remove")}</button>`
-          : nothing}
-      </div>`)}
+          <div class="row">
+            ${numberField(t("inspector.width"), o.width, (v) => ctx.editOpening(wall.id, o.id, { width: v }), { min: MIN_OPENING_WIDTH, step: 0.1, disabled: !ctx.canEdit })}
+            <label class="field"><span>${t("inspector.hinge")}</span>
+              <select ?disabled=${!ctx.canEdit} @change=${(e: Event) =>
+                ctx.editOpening(wall.id, o.id, { swing: (e.target as HTMLSelectElement).value as Opening["swing"] })}>
+                <option value="left" ?selected=${o.swing === "left"}>${t("inspector.hinge_left")}</option>
+                <option value="right" ?selected=${o.swing === "right"}>${t("inspector.hinge_right")}</option>
+                <option value="none" ?selected=${o.swing === "none"}>${t("inspector.hinge_none")}</option>
+              </select>
+            </label>
+          </div>
+          ${side
+            ? html`<button class="btn small flip-side" aria-pressed=${o.flip ? "true" : "false"}
+                title=${t("inspector.flip_side_hint")} ?disabled=${!ctx.canEdit}
+                @click=${() => ctx.edit((p) => flipOpening(p, floor.id, wall.id, o.id))}>
+                <span class="side-arrow" aria-hidden="true">${sideArrow(side)}</span>${t("inspector.flip_side")}</button>`
+            : nothing}
+          ${ctx.canEdit
+            ? html`<button class="btn small danger" @click=${() => ctx.removeOpening(wall.id, o.id)}>
+                ${icon(mdiDeleteOutline, 16)} ${t("action.remove")}</button>`
+            : nothing}
+        </div>`;
+      })}
     </section>`);
   }
   for (const room of rooms) {

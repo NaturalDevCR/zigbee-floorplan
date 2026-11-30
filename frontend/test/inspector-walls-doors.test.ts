@@ -3,7 +3,7 @@ import { render } from "lit";
 import { describe, expect, it } from "vitest";
 import { translator } from "../src/i18n";
 import { renderInspector, type PaneContext } from "../src/panel/panes";
-import { addBuilding, addFloor, addWalls, createProject, setWallHeight, updateOpening } from "../src/project/ops";
+import { addBuilding, addFloor, addOpening, addWalls, createProject, setWallHeight, updateOpening } from "../src/project/ops";
 import type { Opening, Project } from "../src/types";
 
 const p = (x: number, y: number) => ({ x, y });
@@ -91,5 +91,52 @@ describe("inspector: wall height", () => {
     change(field(el, "Altura (m)"), "");
     expect(state.edits).toBe(1);
     expect(state.project.floors[0].walls.every((w) => !("height" in w))).toBe(true);
+  });
+});
+
+describe("inspector: door hinge and side", () => {
+  function withDoor() {
+    const { project, floorId, ids } = withWalls();
+    const { project: p1, id } = addOpening(project, floorId, ids[0], 0.5);
+    return { project: p1, floorId, ids, openingId: id! };
+  }
+  const flipButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>("button.flip-side");
+
+  it("offers Izquierda / Derecha / Sin hoja under Bisagra", () => {
+    const { project, floorId, ids } = withDoor();
+    const { el } = mount(project, floorId, ids);
+    const select = field<HTMLSelectElement>(el, "Bisagra");
+    expect([...select.options].map((o) => o.textContent?.trim())).toEqual(["Izquierda", "Derecha", "Sin hoja"]);
+    expect(select.value).toBe("right");
+  });
+
+  it("changing the hinge edits the swing", () => {
+    const { project, floorId, ids } = withDoor();
+    const { el, state } = mount(project, floorId, ids);
+    change(field(el, "Bisagra"), "left");
+    expect(state.project.floors[0].walls[0].openings![0].swing).toBe("left");
+  });
+
+  it("Invertir lado flips the door in one edit and shows the side it opens to", () => {
+    const { project, floorId, ids } = withDoor();
+    const { el, state } = mount(project, floorId, ids);
+    const before = flipButton(el)!;
+    expect(before.textContent).toContain("Invertir lado");
+    expect(before.getAttribute("aria-pressed")).toBe("false");
+    // wall runs a→b along +x: the leaf opens toward +y (down on screen)
+    expect(before.querySelector(".side-arrow")!.textContent).toBe("↓");
+    before.click();
+    expect(state.edits).toBe(1);
+    expect(state.project.floors[0].walls[0].openings![0].flip).toBe(true);
+    const after = flipButton(el)!;
+    expect(after.getAttribute("aria-pressed")).toBe("true");
+    expect(after.querySelector(".side-arrow")!.textContent).toBe("↑");
+  });
+
+  it("a plain opening (Sin hoja) has no side toggle", () => {
+    const { project, floorId, ids } = withDoor();
+    const { el } = mount(project, floorId, ids);
+    change(field(el, "Bisagra"), "none");
+    expect(flipButton(el)).toBeNull();
   });
 });
