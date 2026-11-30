@@ -493,23 +493,30 @@ export function removeRoofOpening(p: Project, floorId: string, roomId: string, o
   return setRoomRoof(p, floorId, roomId, { ...room.roof, openings: (room.roof.openings ?? []).filter((o) => o.id !== openingId) });
 }
 
-/** `p` without room roofs: they are documentation only and never reach the RF model. */
-export function withoutRoofs(p: Project): Project {
-  if (!p.floors.some((f) => f.rooms.some((r) => r.roof))) return p;
+/**
+ * `p` reduced to what the RF worker reads: furniture, backgrounds, ghost references,
+ * room labels and roofs are dropped so editing them doesn't trigger a recompute.
+ * Returns `p` itself when there is nothing to strip.
+ */
+export function rfProject(p: Project): Project {
+  const roomExtra = (r: Room) => r.roof !== undefined || r.labelPos !== undefined;
+  const floorExtra = (f: Floor) =>
+    f.items !== undefined || f.background !== undefined || f.ghostFloorId !== undefined || f.rooms.some(roomExtra);
+  if (!p.floors.some(floorExtra)) return p;
   return {
     ...p,
-    floors: p.floors.map((f) =>
-      f.rooms.some((r) => r.roof)
-        ? {
-            ...f,
-            rooms: f.rooms.map((r) => {
-              if (!r.roof) return r;
-              const { roof: _drop, ...rest } = r;
-              return rest;
-            }),
-          }
-        : f,
-    ),
+    floors: p.floors.map((f) => {
+      if (!floorExtra(f)) return f;
+      const { items: _i, background: _b, ghostFloorId: _g, ...rest } = f;
+      return {
+        ...rest,
+        rooms: f.rooms.map((r) => {
+          if (!roomExtra(r)) return r;
+          const { roof: _r, labelPos: _l, ...room } = r;
+          return room;
+        }),
+      };
+    }),
   };
 }
 

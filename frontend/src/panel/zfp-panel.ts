@@ -34,7 +34,7 @@ import {
   updateRoom,
   updateSettings,
   updateWalls,
-  withoutRoofs,
+  rfProject,
 } from "../project/ops";
 import { RfClient } from "../rf/client";
 import type { RfResult } from "../rf/engine";
@@ -327,7 +327,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     if (!ctrl?.ready || !floorIds.length || !this.rfClient) return;
     const network = ctrl.network;
     this.rfClient.request({
-      project: withoutRoofs(ctrl.project),
+      project: rfProject(ctrl.project),
       devices: (network?.devices ?? []).map((d) => ({ ieee: d.ieee, type: d.type })),
       links: network?.links ?? [],
       floorIds,

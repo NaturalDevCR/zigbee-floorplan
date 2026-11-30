@@ -37,7 +37,8 @@ import {
   updateOpening,
   updateRoom,
   updateWalls,
-  withoutRoofs,
+  rfProject,
+  addItem,
 } from "../src/project/ops";
 import type { Project } from "../src/types";
 
@@ -933,14 +934,53 @@ describe("roof", () => {
     expect(copy.openings![0].points[0]).not.toBe(p3.floors[0].rooms[0].roof!.openings![0].points[0]);
   });
 
-  it("withoutRoofs strips roofs for the RF model and leaves roofless projects untouched", () => {
+  it("rfProject strips roofs for the RF model and leaves roofless projects untouched", () => {
     const { project, floorId } = withFloor();
     const { project: p1, id } = addRoom(project, floorId, "Attic", square);
-    expect(withoutRoofs(p1)).toBe(p1);
+    expect(rfProject(p1)).toBe(p1);
     const p2 = setRoomRoof(p1, floorId, id, gable);
-    const stripped = withoutRoofs(p2);
+    const stripped = rfProject(p2);
     expect("roof" in stripped.floors[0].rooms[0]).toBe(false);
     expect(p2.floors[0].rooms[0].roof).toEqual(gable);
+  });
+
+  it("rfProject strips everything the RF worker never reads and keeps what it does", () => {
+    const { project, floorId, buildingId } = withFloor();
+    const { project: withOther, floorId: otherId } = addFloor(project, "First", buildingId);
+    const { project: p1, ids } = addWalls(withOther, floorId, [
+      { a: p(0, 0), b: p(5, 0), thickness: 0.15, material: "brick" },
+      { a: p(0, 0), b: p(0, 5), thickness: 0.15, material: "drywall" },
+    ]);
+    const { project: p2 } = addOpening(p1, floorId, ids[0], 0.5);
+    const p3 = setWallCurve(p2, floorId, ids[1], p(-1, 2.5));
+    const { project: p4, id: roomId } = addRoom(p3, floorId, "Attic", square);
+    const p5 = setRoomEdgeCurve(p4, floorId, roomId, 0, p(2, -1));
+    const p6 = moveRoomLabel(setRoomRoof(p5, floorId, roomId, gable), floorId, roomId, p(1, 1));
+    const p7 = setGhostFloor(p6, floorId, otherId);
+    const p8 = setBackground(p7, floorId, {
+      imageId: "a".repeat(32), width: 100, height: 50, x: 0, y: 0, scale: 0.1, rotation: 0, opacity: 0.5, visible: true,
+      crop: { x: 10, y: 10, w: 20, h: 20 },
+    });
+    const full = placeDevice(addItem(p8, floorId, "sofa", p(2, 2), "Sofa").project, "0x1", { floorId, x: 1, y: 1, height: 1 });
+    const before = JSON.stringify(full);
+
+    const rf = rfProject(full);
+    const f = rf.floors.find((fl) => fl.id === floorId)!;
+    expect("items" in f).toBe(false);
+    expect("background" in f).toBe(false);
+    expect("ghostFloorId" in f).toBe(false);
+    expect("roof" in f.rooms[0]).toBe(false);
+    expect("labelPos" in f.rooms[0]).toBe(false);
+    const src = full.floors.find((fl) => fl.id === floorId)!;
+    expect(f.walls).toEqual(src.walls);
+    expect(f.rooms[0].points).toEqual(src.rooms[0].points);
+    expect(f.rooms[0].curves).toEqual(src.rooms[0].curves);
+    expect([f.id, f.buildingId, f.level, f.elevation, f.slab]).toEqual([src.id, src.buildingId, src.level, src.elevation, src.slab]);
+    expect(rf.placements).toBe(full.placements);
+    expect(rf.buildings).toBe(full.buildings);
+    expect(rf.settings).toBe(full.settings);
+    expect(rf.floors.find((fl) => fl.id === otherId)).toBe(full.floors.find((fl) => fl.id === otherId));
+    expect(JSON.stringify(full)).toBe(before);
   });
 
   describe("skylights that no longer fit are dropped when the room is reshaped", () => {

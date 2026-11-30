@@ -5,7 +5,7 @@ import { DEVICE_PREFIX } from "../canvas/tools";
 import { FloorplanController } from "../data/controller";
 import type { HomeAssistant } from "../data/hass";
 import { translator, type I18nKey, type Translate } from "../i18n";
-import { floorsAtLevel, floorsOf, getFloor, siteLevels, withoutRoofs } from "../project/ops";
+import { floorsAtLevel, floorsOf, getFloor, rfProject, siteLevels } from "../project/ops";
 import { BANDS } from "../rf/colormap";
 import { RfClient } from "../rf/client";
 import type { RfResult } from "../rf/engine";
@@ -155,7 +155,7 @@ export class ZigbeeFloorplanCard extends LitElement {
     const floorIds = this.displayedFloorIds();
     if (floorIds.length && this.rfClient && (layers.heatmap || layers.suggestions)) {
       this.rfClient.request({
-        project: withoutRoofs(ctrl.project),
+        project: rfProject(ctrl.project),
         devices: (ctrl.network?.devices ?? []).map((d) => ({ ieee: d.ieee, type: d.type })),
         links: ctrl.network?.links ?? [],
         floorIds,
