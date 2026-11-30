@@ -1,6 +1,7 @@
 import { css, html, LitElement, nothing, svg, type PropertyValues, type SVGTemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import {
+  add,
   bboxOf,
   dist,
   distToSegment,
@@ -13,6 +14,7 @@ import {
   roomLabelAnchor,
   roomPolyline,
   unionBBox,
+  wallHeightLabel,
   wallPolyline,
 } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
@@ -20,6 +22,7 @@ import { ITEM_CATALOG, itemCorners } from "../items";
 import { textLabelAt, textLabelCorners, textLabelShown, textLabelWidth } from "../text-labels";
 import { MATERIALS } from "../materials";
 import { DEFAULT_LAYERS, type Layers } from "../layers";
+import { wallDimension } from "../measurements";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
 import { buildingExtent, floorsOf, moveRoomLabel, rotatableSelection, selectionBounds, updateBuilding } from "../project/ops";
@@ -1058,7 +1061,10 @@ export class ZfpCanvas extends LitElement {
               </g>
               ${this.renderFootprints()}
               ${this.layers.devices && this.layers.links ? this.renderLinks(devices) : nothing}
-              ${this.layers.labels ? layers.map((l) => this.renderRoomLabels(l.floor, l.dx, l.dy)) : nothing}
+              ${this.layers.labels || this.layers.measurements
+                ? layers.map((l) => this.renderRoomLabels(l.floor, l.dx, l.dy, this.layers.labels, this.layers.measurements))
+                : nothing}
+              ${this.layers.measurements ? layers.map((l) => this.renderMeasurements(l.floor, l.dx, l.dy)) : nothing}
               ${f && !this.site ? this.renderSelectionHandles(f) : nothing}
               ${this.layers.devices && this.layers.suggestions ? this.renderSuggestions() : nothing}
               ${this.layers.devices ? this.renderDevices(devices) : nothing}
@@ -1253,15 +1259,33 @@ export class ZfpCanvas extends LitElement {
         d=${`M${sw.arcStart.x} ${sw.arcStart.y} A${sw.radius} ${sw.radius} 0 0 ${sw.sweep} ${sw.leafEnd.x} ${sw.leafEnd.y}`}></path>`;
   }
 
-  private renderRoomLabels(f: Floor, dx = 0, dy = 0) {
-    if (this._vp.scale < 14) return nothing;
+  /** Room name (labels layer) and area (measurements layer); the area moves up to the anchor when shown alone. */
+  private renderRoomLabels(f: Floor, dx: number, dy: number, showName: boolean, showArea: boolean) {
+    if (this._vp.scale < 14 || (!showName && !showArea)) return nothing;
     return repeat(f.rooms, (r) => r.id, (r) => {
       const anchor = toScreen(this._vp, roomLabelAnchor(r, this._vp.scale, { x: dx, y: dy }));
       return svg`<g class="room-label" transform="translate(${anchor.x} ${anchor.y})">
-        <text>${r.name}</text>
-        <text class="area" dy="14">${polygonArea(roomPolyline(r)).toFixed(1)} m²</text>
+        ${showName ? svg`<text>${r.name}</text>` : nothing}
+        ${showArea
+          ? svg`<text class="area" dy=${showName ? 14 : 0}>${polygonArea(roomPolyline(r)).toFixed(1)} m²</text>`
+          : nothing}
       </g>`;
     });
+  }
+
+  /** Wall lengths, with the height of half walls. */
+  private renderMeasurements(f: Floor, dx: number, dy: number) {
+    const scale = this._vp.scale;
+    const off = { x: dx, y: dy };
+    const dims = f.walls.map((w) => {
+      const d = wallDimension(w, scale, wallHeightLabel(w, f));
+      if (!d) return nothing;
+      const gap = (w.thickness * scale) / 2 + 8;
+      const s = toScreen(this._vp, add(d.at, off));
+      return svg`<g class="wall-dim" transform="translate(${s.x + d.normal.x * gap} ${s.y + d.normal.y * gap}) rotate(${d.angle})">
+        <text text-anchor="middle" dy="0.35em">${d.text}</text></g>`;
+    });
+    return svg`<g class="measurements">${dims}</g>`;
   }
 
   /** Door handles are draggable in the Select tool, whether or not their wall is selected. */
@@ -1777,6 +1801,19 @@ export class ZfpCanvas extends LitElement {
         font-size: 10.5px;
         font-weight: 500;
         fill: var(--zfp-text-3);
+      }
+      .measurements {
+        pointer-events: none;
+      }
+      .wall-dim text {
+        font-size: 10.5px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        fill: var(--zfp-text-2);
+        paint-order: stroke;
+        stroke: var(--zfp-surface);
+        stroke-width: 3px;
+        stroke-linejoin: round;
       }
       .handle {
         fill: var(--zfp-surface);
