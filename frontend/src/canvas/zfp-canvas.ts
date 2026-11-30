@@ -5,7 +5,7 @@ import type { I18nKey, Translate } from "../i18n";
 import { MATERIALS } from "../materials";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
-import { buildingExtent, floorsOf, updateBuilding } from "../project/ops";
+import { buildingExtent, floorsOf, moveRoomLabel, updateBuilding } from "../project/ops";
 import type { Building, Floor, MaterialId, NetworkState, Project, Pt, ZDevice, ZLink } from "../types";
 import {
   deviceHealth,
@@ -586,6 +586,14 @@ export class ZfpCanvas extends LitElement {
       const i = room.points.findIndex((p) => dist(toScreen(this._vp, p), s) <= handleTol);
       if (i >= 0) return { kind: "vertex", ref: { kind: "room", id: room.id, index: i }, pt: room.points[i] };
     }
+    if (this._vp.scale >= 14 && this.layers.labels) {
+      for (const room of f.rooms) {
+        const anchor = toScreen(this._vp, roomLabelAnchor(room, this._vp.scale));
+        if (Math.abs(s.x - anchor.x) <= 36 && s.y >= anchor.y - 10 && s.y <= anchor.y + 20) {
+          return { kind: "label", roomId: room.id };
+        }
+      }
+    }
     let wallHit: { id: string; d: number } | null = null;
     for (const wall of f.walls) {
       const d = distToSegment(w, wall.a, wall.b);
@@ -783,7 +791,16 @@ export class ZfpCanvas extends LitElement {
   };
 
   private onDblClick = (ev: MouseEvent): void => {
-    this.activeTool?.dblclick?.(ev, this.host());
+    const tool = this.activeTool;
+    if (tool?.id === "select") {
+      const hit = this.hitTest(ev);
+      if (hit?.kind === "label") {
+        const floorId = this.floor!.id;
+        this.emit("zfp-commit", { fn: (p: Project) => moveRoomLabel(p, floorId, hit.roomId, undefined) });
+        return;
+      }
+    }
+    tool?.dblclick?.(ev, this.host());
   };
 
   private onWheel = (ev: WheelEvent): void => {

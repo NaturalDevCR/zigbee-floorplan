@@ -1,9 +1,10 @@
 import { nothing, svg, type SVGTemplateResult } from "lit";
-import { dist, polygonArea, sub } from "../geometry";
+import { dist, pointInPolygon, polygonArea, projectOnSegment, sub } from "../geometry";
 import {
   addRoom,
   addWalls,
   moveItems,
+  moveRoomLabel,
   moveVertex,
   placeDevice,
   removeItems,
@@ -22,6 +23,7 @@ export type Hit =
   | { kind: "vertex"; ref: VertexRef; pt: Pt }
   | { kind: "wall"; id: string }
   | { kind: "room"; id: string }
+  | { kind: "label"; roomId: string }
   | { kind: "building"; id: string; label: boolean };
 
 export const DEVICE_PREFIX = "dev:";
@@ -96,12 +98,32 @@ function rubber(host: ToolHost, a: Pt, b: Pt, cls = "rubber"): SVGTemplateResult
   return svg`<line class=${cls} x1=${sa.x} y1=${sa.y} x2=${sb.x} y2=${sb.y}></line>`;
 }
 
+/** Nearest point on a polygon's boundary to p. */
+function clampToPolygon(p: Pt, poly: Pt[]): Pt {
+  let best = poly[0];
+  let bestD = Infinity;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const c = projectOnSegment(p, poly[j], poly[i]);
+    const d = dist(c, p);
+    if (d < bestD) {
+      bestD = d;
+      best = c;
+    }
+  }
+  return best;
+}
+
+function labelTarget(world: Pt, poly: Pt[]): Pt {
+  return pointInPolygon(world, poly) ? world : clampToPolygon(world, poly);
+}
+
 // ---------- select ----------
 
 type Drag =
   | { kind: "move"; ids: string[]; start: Pt; startScreen: Pt; moved: boolean; anchor: Pt }
   | { kind: "vertex"; ref: VertexRef; start: Pt; startScreen: Pt; moved: boolean }
   | { kind: "device"; ieee: string; startScreen: Pt; moved: boolean; offset: Pt }
+  | { kind: "label"; roomId: string; startScreen: Pt; moved: boolean }
   | { kind: "marquee"; start: Pt; startScreen: Pt; current: Pt; additive: boolean };
 
 export class SelectTool implements Tool {
@@ -128,6 +150,11 @@ export class SelectTool implements Tool {
     }
     if (hit?.kind === "vertex") {
       this.drag = { kind: "vertex", ref: hit.ref, start: hit.pt, startScreen: screen, moved: false };
+      return;
+    }
+    if (hit?.kind === "label") {
+      if (!sel.includes(hit.roomId)) host.select([hit.roomId]);
+      this.drag = { kind: "label", roomId: hit.roomId, startScreen: screen, moved: false };
       return;
     }
     if (hit?.kind === "wall" || hit?.kind === "room") {
@@ -174,6 +201,9 @@ export class SelectTool implements Tool {
       const raw = sub(world, d.offset);
       const pt = ev.shiftKey ? raw : { x: Math.round(raw.x * 20) / 20, y: Math.round(raw.y * 20) / 20 };
       host.setPreview(updatePlacement(host.project, d.ieee, pt));
+    } else if (d.kind === "label") {
+      const room = host.floor.rooms.find((r) => r.id === d.roomId);
+      if (room) host.setPreview(moveRoomLabel(host.project, host.floor.id, d.roomId, labelTarget(world, room.points)));
     }
   }
 
@@ -198,6 +228,14 @@ export class SelectTool implements Tool {
     }
     const world = host.world(ev);
     host.setPreview(null);
+    if (d.kind === "label") {
+      const room = host.floor.rooms.find((r) => r.id === d.roomId);
+      if (room) {
+        const target = labelTarget(world, room.points);
+        host.commit((p) => moveRoomLabel(p, host.floor.id, d.roomId, target));
+      }
+      return;
+    }
     if (d.kind === "move") {
       const target = host.snap(sub(world, sub(d.start, d.anchor)), { free: ev.shiftKey, gridOnly: true }).pt;
       const delta = sub(target, d.anchor);
