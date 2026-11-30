@@ -1028,15 +1028,25 @@ export class ZfpCanvas extends LitElement {
       ${repeat(f.walls, (w) => w.id, (w) => {
         const m = MATERIALS[w.material];
         const glass = m.pattern === "glass";
-        const body = wallSegmentsExcludingOpenings(w).map((seg) => svg`<line class="wall" x1=${seg.a.x} y1=${seg.a.y} x2=${seg.b.x} y2=${seg.b.y}
-            stroke=${m.color} stroke-width=${Math.max(w.thickness, 2 * px)}></line>
+        const width = Math.max(w.thickness, 2 * px);
+        const body = wallSegmentsExcludingOpenings(w).map((seg) => {
+          // square caps overhang by half the width: pull door-jamb ends back so the gap stays clear
+          const len = dist(seg.a, seg.b);
+          const ta = dist(seg.a, w.a) > 1e-9 ? width / 2 : 0;
+          const tb = dist(seg.b, w.b) > 1e-9 ? width / 2 : 0;
+          if (len <= ta + tb) return nothing;
+          const a = lerp(seg.a, seg.b, ta / len);
+          const b = lerp(seg.a, seg.b, 1 - tb / len);
+          return svg`<line class="wall" x1=${a.x} y1=${a.y} x2=${b.x} y2=${b.y}
+            stroke=${m.color} stroke-width=${width}></line>
           ${glass
             ? svg`<line class="wall-glass" x1=${seg.a.x} y1=${seg.a.y} x2=${seg.b.x} y2=${seg.b.y}
                 stroke-width=${Math.max(w.thickness * 0.3, px)}></line>`
             : m.pattern === "dense"
               ? svg`<line class="wall-core" x1=${seg.a.x} y1=${seg.a.y} x2=${seg.b.x} y2=${seg.b.y}
                   stroke-width=${Math.max(w.thickness * 0.25, px)} stroke-dasharray=${`${4 * px} ${3 * px}`}></line>`
-              : nothing}`);
+              : nothing}`;
+        });
         const doors = (w.openings ?? []).map((o) => this.renderOpening(w, o, px));
         return svg`${body}${doors}`;
       })}`;
