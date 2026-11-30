@@ -268,12 +268,15 @@ const onBoundary = (pt: Pt, poly: Pt[]): boolean => {
 };
 
 const overlapMemo = new WeakMap<Pt[][], WeakMap<Room[], Pt[][]>>();
+const ROOM_MATCH = 0.05;
 
 /**
- * Faces no room overlaps: a face is dropped when its interior point lies in a
- * room, a room's interior point lies in the face, or a room vertex lies
- * strictly inside the face. A room that only shares a wall with the face
- * doesn't count. Memoized on the faces and rooms array identities.
+ * Faces no room represents or subdivides: a face is dropped when a room covers it
+ * (the face's interior point is in the room and the areas are within 5%), or a room
+ * sits inside it (the room's interior point, or any room vertex, lies strictly
+ * inside the face). A walled closet inside a larger room still shows; a room that
+ * only shares a wall with the face doesn't count. Memoized on the faces and rooms
+ * array identities.
  */
 export function facesWithoutRoom(faces: Pt[][], rooms: Room[]): Pt[][] {
   if (!rooms.length) return faces;
@@ -286,14 +289,15 @@ export function facesWithoutRoom(faces: Pt[][], rooms: Room[]): Pt[][] {
   if (out) return out;
   const polys = rooms.map((r) => {
     const poly = roomPolyline(r);
-    return { poly, inner: interiorPoint(poly) };
+    return { poly, inner: interiorPoint(poly), area: polygonArea(poly) };
   });
   out = faces.filter((face) => {
     const inner = interiorPoint(face);
+    const area = polygonArea(face);
     return !polys.some(
       (r) =>
-        pointInPolygon(inner, r.poly) ||
-        pointInPolygon(r.inner, face) ||
+        (Math.abs(r.area - area) <= ROOM_MATCH * area && pointInPolygon(inner, r.poly)) ||
+        (pointInPolygon(r.inner, face) && !onBoundary(r.inner, face)) ||
         r.poly.some((v) => pointInPolygon(v, face) && !onBoundary(v, face)),
     );
   });

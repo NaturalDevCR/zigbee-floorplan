@@ -117,9 +117,11 @@ describe("facesWithoutRoom", () => {
     expect(pointInPolygon(p(6, 1.5), kept[0])).toBe(true);
   });
 
-  it("drops faces a larger room contains", () => {
+  it("keeps walled faces inside a larger room (e.g. a closet)", () => {
     const both = room([p(0, 0), p(8, 0), p(8, 3), p(0, 3)]);
-    expect(facesWithoutRoom(faces, [both])).toEqual([]);
+    expect(areas(facesWithoutRoom(faces, [both]))).toEqual([12, 12]);
+    const bedroom = room([p(-2, -2), p(10, -2), p(10, 5), p(-2, 5)]);
+    expect(areas(facesWithoutRoom(faces, [bedroom]))).toEqual([12, 12]);
   });
 
   it("drops a face with a smaller room inside it", () => {
