@@ -15,6 +15,7 @@ import {
   addWalls,
   createProject,
   duplicateFloor,
+  flipOpening,
   moveItems,
   moveRoomLabel,
   moveVertex,
@@ -1248,5 +1249,67 @@ describe("half walls", () => {
     expect(moveItems(p2, floorId, ids, p(1, 1)).floors[0].walls[0].height).toBe(1);
     const dup = duplicateFloor(p2, floorId);
     expect(dup.project.floors.find((f) => f.id === dup.floorId)!.walls[0].height).toBe(1);
+  });
+});
+
+describe("door opening side", () => {
+  function withDoor(swing: "left" | "right" | "none" = "right") {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(5, 0), thickness: 0.1, material: "brick" }]);
+    const { project: p2, id } = addOpening(p1, floorId, ids[0], 0.5, { swing });
+    return { project: p2, floorId, wallId: ids[0], openingId: id! };
+  }
+
+  it("flipOpening toggles the side and drops the key when back to default", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    const once = flipOpening(project, floorId, wallId, openingId);
+    expect(once.floors[0].walls[0].openings![0].flip).toBe(true);
+    const twice = flipOpening(once, floorId, wallId, openingId);
+    expect("flip" in twice.floors[0].walls[0].openings![0]).toBe(false);
+    expect(project.floors[0].walls[0].openings![0]).not.toHaveProperty("flip");
+  });
+
+  it("flipOpening is one undo step and a no-op for plain openings and unknown ids", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    const h = new History(project);
+    h.push(flipOpening(h.present, floorId, wallId, openingId));
+    expect(h.undo()).toBe(project);
+    const plain = withDoor("none");
+    expect(flipOpening(plain.project, plain.floorId, plain.wallId, plain.openingId)).toBe(plain.project);
+    expect(flipOpening(project, floorId, wallId, "nope")).toBe(project);
+  });
+
+  it("normalize keeps flip: true and drops anything else", () => {
+    const raw = (flip: unknown) => ({
+      version: 1,
+      buildings: [{ id: "b", name: "B" }],
+      floors: [{
+        id: "f", buildingId: "b", name: "G", level: 0, rooms: [],
+        walls: [{ id: "w", a: p(0, 0), b: p(5, 0), thickness: 0.1, material: "brick",
+          openings: [{ id: "o", offset: 0.5, width: 0.9, material: "wood", swing: "left", flip }] }],
+      }],
+      placements: {},
+    });
+    const opening = (flip: unknown) => normalizeProject(raw(flip)).floors[0].walls[0].openings![0];
+    expect(opening(true).flip).toBe(true);
+    for (const v of [false, "true", 1, null, {}, undefined]) expect("flip" in opening(v)).toBe(false);
+    expect(opening(undefined)).toEqual({ id: "o", offset: 0.5, width: 0.9, material: "wood", swing: "left" });
+  });
+
+  it("refitting a door keeps its side", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    const flipped = flipOpening(project, floorId, wallId, openingId);
+    const moved = updateWalls(flipped, floorId, [wallId], { b: p(7, 0) });
+    expect(moved.floors[0].walls[0].openings![0].flip).toBe(true);
+  });
+
+  it("rfProject strips flip (the RF model never reads it)", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    expect(rfProject(project)).toBe(project);
+    const flipped = flipOpening(project, floorId, wallId, openingId);
+    const rf = rfProject(flipped);
+    expect("flip" in rf.floors[0].walls[0].openings![0]).toBe(false);
+    expect(rf.floors[0].walls[0].openings![0]).toEqual(project.floors[0].walls[0].openings![0]);
+    expect(flipped.floors[0].walls[0].openings![0].flip).toBe(true);
   });
 });

@@ -5,6 +5,7 @@ import {
   controlFromMidpoint,
   curveMidpoint,
   distToSegment,
+  doorOpenSide,
   doorSymbol,
   flattenEdge,
   halfWallHeight,
@@ -17,6 +18,7 @@ import {
   roomPolyline,
   segIntersect,
   segIntersectPoint,
+  sideArrow,
   wallPolyline,
   wallHeightLabel,
   wallSegmentsExcludingOpenings,
@@ -299,5 +301,53 @@ describe("wall height helpers", () => {
     expect(wallHeightLabel(w(1.234), floor)).toBe("h 1.23 m");
     expect(wallHeightLabel(w(), floor)).toBeNull();
     expect(wallHeightLabel(w(2.7), floor)).toBeNull();
+  });
+});
+
+describe("door opening side", () => {
+  const wall = { id: "h", a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" as const };
+  const door = (swing: "left" | "right" | "none", flip?: boolean) => ({
+    id: "o", offset: 0.5, width: 1, material: "wood" as const, swing, ...(flip === undefined ? {} : { flip }),
+  });
+
+  it("flip mirrors the leaf across the wall line, keeping hinge and closed jamb", () => {
+    for (const swing of ["left", "right"] as const) {
+      const a = doorSymbol(wall, door(swing))!.swing!;
+      const b = doorSymbol(wall, door(swing, true))!.swing!;
+      expect(b.hinge).toEqual(a.hinge);
+      expect(b.arcStart).toEqual(a.arcStart);
+      expect(b.leafEnd.x).toBeCloseTo(a.leafEnd.x);
+      expect(b.leafEnd.y).toBeCloseTo(-a.leafEnd.y);
+      expect(b.sweep).not.toBe(a.sweep);
+      // the flipped arc is still a quarter circle around the hinge
+      const c = arcCenter(b.arcStart, b.leafEnd, b.radius, 0, b.sweep);
+      expect(c.x).toBeCloseTo(b.hinge.x);
+      expect(c.y).toBeCloseTo(b.hinge.y);
+    }
+  });
+
+  it("flip: false draws exactly like no flip", () => {
+    expect(doorSymbol(wall, door("right", false))).toEqual(doorSymbol(wall, door("right")));
+  });
+
+  it("doorOpenSide points to the leaf's side, and is null without a leaf", () => {
+    expect(doorOpenSide(wall, door("right"))).toEqual({ x: -0, y: 1 });
+    expect(doorOpenSide(wall, door("right", true))).toEqual({ x: 0, y: -1 });
+    expect(doorOpenSide(wall, door("none"))).toBeNull();
+    const s = doorSymbol(wall, door("left", true))!.swing!;
+    const side = doorOpenSide(wall, door("left", true))!;
+    expect(Math.sign(s.leafEnd.y - s.hinge.y)).toBe(Math.sign(side.y));
+  });
+
+  it("sideArrow picks the nearest of eight screen directions", () => {
+    expect(sideArrow(p(1, 0))).toBe("→");
+    expect(sideArrow(p(0, 1))).toBe("↓");
+    expect(sideArrow(p(-0, 1))).toBe("↓");
+    expect(sideArrow(p(0, -1))).toBe("↑");
+    expect(sideArrow(p(-1, 0))).toBe("←");
+    expect(sideArrow(p(-1, -0))).toBe("←");
+    expect(sideArrow(p(1, 1))).toBe("↘");
+    expect(sideArrow(p(-1, -1))).toBe("↖");
+    expect(sideArrow(p(0.6, -0.8))).toBe("↗");
   });
 });

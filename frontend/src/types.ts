@@ -37,6 +37,8 @@ export interface Opening {
   width: number;
   material: MaterialId;
   swing: "left" | "right" | "none";
+  /** leaf opens to the other side of the wall; absent = false */
+  flip?: boolean;
 }
 
 export type RoofShape = "flat" | "shed" | "gable";

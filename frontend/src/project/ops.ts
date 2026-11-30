@@ -435,6 +435,32 @@ export function updateOpening(
   }));
 }
 
+/** Mirrors a door's leaf to the other side of its wall (`flip` absent ⇄ true). A plain
+ * opening (swing "none") or an unknown id returns `p` itself, so no empty undo step. */
+export function flipOpening(p: Project, floorId: string, wallId: string, openingId: string): Project {
+  const wall = getFloor(p, floorId)?.walls.find((w) => w.id === wallId);
+  const opening = wall?.openings?.find((o) => o.id === openingId);
+  if (!opening || opening.swing === "none") return p;
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    walls: f.walls.map((w) =>
+      w.id !== wallId || !w.openings
+        ? w
+        : {
+            ...w,
+            openings: w.openings.map((o) => {
+              if (o.id !== openingId) return o;
+              if (o.flip) {
+                const { flip: _drop, ...rest } = o;
+                return rest;
+              }
+              return { ...o, flip: true };
+            }),
+          },
+    ),
+  }));
+}
+
 export function removeOpening(p: Project, floorId: string, wallId: string, openingId: string): Project {
   return mapFloor(p, floorId, (f) => ({
     ...f,
@@ -554,13 +580,19 @@ export function removeRoofOpening(p: Project, floorId: string, roomId: string, o
 
 /**
  * `p` reduced to what the RF worker reads: furniture, backgrounds, ghost references,
- * room labels and roofs are dropped so editing them doesn't trigger a recompute.
- * Returns `p` itself when there is nothing to strip.
+ * room labels, roofs and door sides are dropped so editing them doesn't trigger a recompute.
+ * Wall heights are kept (half walls change attenuation). Returns `p` itself when there is
+ * nothing to strip.
  */
 export function rfProject(p: Project): Project {
   const roomExtra = (r: Room) => r.roof !== undefined || r.labelPos !== undefined;
+  const wallExtra = (w: Wall) => !!w.openings?.some((o) => o.flip !== undefined);
   const floorExtra = (f: Floor) =>
-    f.items !== undefined || f.background !== undefined || f.ghostFloorId !== undefined || f.rooms.some(roomExtra);
+    f.items !== undefined ||
+    f.background !== undefined ||
+    f.ghostFloorId !== undefined ||
+    f.rooms.some(roomExtra) ||
+    f.walls.some(wallExtra);
   if (!p.floors.some(floorExtra)) return p;
   return {
     ...p,
@@ -569,6 +601,9 @@ export function rfProject(p: Project): Project {
       const { items: _i, background: _b, ghostFloorId: _g, ...rest } = f;
       return {
         ...rest,
+        walls: f.walls.map((w) =>
+          wallExtra(w) ? { ...w, openings: w.openings!.map(({ flip: _f, ...o }) => o) } : w,
+        ),
         rooms: f.rooms.map((r) => {
           if (!roomExtra(r)) return r;
           const { roof: _r, labelPos: _l, ...room } = r;
@@ -754,7 +789,9 @@ function normOpening(raw: unknown): Opening | null {
   if (!Number.isFinite(offset) || offset < 0 || offset > 1) return null;
   if (!Number.isFinite(width) || width < MIN_OPENING_WIDTH) return null;
   const swing = o.swing === "left" || o.swing === "right" || o.swing === "none" ? o.swing : "right";
-  return { id: str(o.id, newId()), offset, width, material: isMaterialId(o.material) ? o.material : "wood", swing };
+  const opening: Opening = { id: str(o.id, newId()), offset, width, material: isMaterialId(o.material) ? o.material : "wood", swing };
+  if (o.flip === true) opening.flip = true;
+  return opening;
 }
 
 function normWall(raw: unknown, floorHeight: number): Wall | null {

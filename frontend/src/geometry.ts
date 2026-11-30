@@ -231,23 +231,40 @@ export interface DoorSymbol {
   } | null;
 }
 
-/** Plan-view door symbol: the leaf drawn open at 90° from the hinge jamb, always
- * swinging into the wall's left side (a→b), plus the arc its free end travels. */
+/** Unit vector toward the side of the wall a door's leaf opens to: the wall's left side
+ * (a→b, `normal = (-dir.y, dir.x)`), mirrored when `flip` is set. Null without a leaf. */
+export function doorOpenSide(wall: Wall, o: Opening): Pt | null {
+  const length = dist(wall.a, wall.b);
+  if (length <= EPS || o.swing === "none") return null;
+  const dir = { x: (wall.b.x - wall.a.x) / length, y: (wall.b.y - wall.a.y) / length };
+  const k = o.flip ? -1 : 1;
+  return { x: -dir.y * k, y: dir.x * k };
+}
+
+/** Plan-view door symbol: the leaf drawn open at 90° from the hinge jamb, swinging into the
+ * side given by `doorOpenSide` (`normal × (flip ? -1 : 1)`), plus the arc its free end travels. */
 export function doorSymbol(wall: Wall, o: Opening): DoorSymbol | null {
   const length = dist(wall.a, wall.b);
   if (length <= EPS) return null;
   const halfT = o.width / 2 / length;
   const p0 = lerp(wall.a, wall.b, Math.max(0, o.offset - halfT));
   const p1 = lerp(wall.a, wall.b, Math.min(1, o.offset + halfT));
-  if (o.swing === "none") return { jambs: [p0, p1], swing: null };
-  const dir = { x: (wall.b.x - wall.a.x) / length, y: (wall.b.y - wall.a.y) / length };
-  const normal = { x: -dir.y, y: dir.x };
+  const normal = doorOpenSide(wall, o);
+  if (!normal) return { jambs: [p0, p1], swing: null };
   const hinge = o.swing === "right" ? p0 : p1;
   const arcStart = o.swing === "right" ? p1 : p0;
   const radius = dist(p0, p1);
   const leafEnd = add(hinge, scale(normal, radius));
   const sweep = cross(hinge, arcStart, leafEnd) > 0 ? 1 : 0;
   return { jambs: [p0, p1], swing: { hinge, leafEnd, arcStart, radius, sweep } };
+}
+
+const ARROWS = ["→", "↘", "↓", "↙", "←", "↖", "↑", "↗"];
+
+/** Arrow character pointing along `v` on screen (SVG axes: +y is down). */
+export function sideArrow(v: Pt): string {
+  const i = Math.round(Math.atan2(v.y, v.x) / (Math.PI / 4));
+  return ARROWS[((i % 8) + 8) % 8];
 }
 
 /** Where a room's name/area label sits: the stored labelPos if it's inside the
