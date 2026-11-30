@@ -589,9 +589,11 @@ export class ZfpCanvas extends LitElement {
       if (i >= 0) return { kind: "vertex", ref: { kind: "room", id: room.id, index: i }, pt: room.points[i] };
     }
     if (this._vp.scale >= 14 && this.layers.labels) {
-      for (const room of f.rooms) {
+      const byArea = [...f.rooms].sort((a, b) => polygonArea(a.points) - polygonArea(b.points));
+      for (const room of byArea) {
         const anchor = toScreen(this._vp, roomLabelAnchor(room, this._vp.scale));
-        if (Math.abs(s.x - anchor.x) <= 36 && s.y >= anchor.y - 10 && s.y <= anchor.y + 20) {
+        const width = Math.max(36, room.name.length * 7);
+        if (s.x >= anchor.x - 4 && s.x <= anchor.x + width && s.y >= anchor.y - 10 && s.y <= anchor.y + 20) {
           return { kind: "label", roomId: room.id };
         }
       }

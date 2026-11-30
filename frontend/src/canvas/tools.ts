@@ -1,5 +1,5 @@
 import { nothing, svg, type SVGTemplateResult } from "lit";
-import { dist, pointInPolygon, polygonArea, projectOnSegment, sub } from "../geometry";
+import { add, dist, pointInPolygon, polygonArea, polygonCentroid, projectOnSegment, roomLabelAnchor, sub } from "../geometry";
 import {
   addRoom,
   addWalls,
@@ -114,8 +114,16 @@ function clampToPolygon(p: Pt, poly: Pt[]): Pt {
   return best;
 }
 
-function labelTarget(world: Pt, poly: Pt[]): Pt {
-  return pointInPolygon(world, poly) ? world : clampToPolygon(world, poly);
+export function labelTarget(world: Pt, poly: Pt[], scale: number): Pt {
+  if (pointInPolygon(world, poly)) return world;
+  const edge = clampToPolygon(world, poly);
+  const centroid = polygonCentroid(poly);
+  const toCentroid = sub(centroid, edge);
+  const len = Math.hypot(toCentroid.x, toCentroid.y);
+  if (len === 0) return centroid;
+  const step = Math.min(10 / scale, len);
+  const inner = add(edge, { x: (toCentroid.x / len) * step, y: (toCentroid.y / len) * step });
+  return pointInPolygon(inner, poly) ? inner : centroid;
 }
 
 // ---------- select ----------
@@ -124,7 +132,7 @@ type Drag =
   | { kind: "move"; ids: string[]; start: Pt; startScreen: Pt; moved: boolean; anchor: Pt }
   | { kind: "vertex"; ref: VertexRef; start: Pt; startScreen: Pt; moved: boolean }
   | { kind: "device"; ieee: string; startScreen: Pt; moved: boolean; offset: Pt }
-  | { kind: "label"; roomId: string; startScreen: Pt; moved: boolean }
+  | { kind: "label"; roomId: string; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "marquee"; start: Pt; startScreen: Pt; current: Pt; additive: boolean };
 
 export class SelectTool implements Tool {
@@ -155,7 +163,9 @@ export class SelectTool implements Tool {
     }
     if (hit?.kind === "label") {
       if (!sel.includes(hit.roomId)) host.select([hit.roomId]);
-      this.drag = { kind: "label", roomId: hit.roomId, startScreen: screen, moved: false };
+      const room = host.floor.rooms.find((r) => r.id === hit.roomId);
+      const anchor = room ? roomLabelAnchor(room, host.vp.scale) : world;
+      this.drag = { kind: "label", roomId: hit.roomId, startScreen: screen, moved: false, offset: sub(anchor, world) };
       return;
     }
     if (hit?.kind === "wall" || hit?.kind === "room") {
@@ -204,7 +214,7 @@ export class SelectTool implements Tool {
       host.setPreview(updatePlacement(host.project, d.ieee, pt));
     } else if (d.kind === "label") {
       const room = host.floor.rooms.find((r) => r.id === d.roomId);
-      if (room) host.setPreview(moveRoomLabel(host.project, host.floor.id, d.roomId, labelTarget(world, room.points)));
+      if (room) host.setPreview(moveRoomLabel(host.project, host.floor.id, d.roomId, labelTarget(add(world, d.offset), room.points, host.vp.scale)));
     }
   }
 
@@ -232,7 +242,7 @@ export class SelectTool implements Tool {
     if (d.kind === "label") {
       const room = host.floor.rooms.find((r) => r.id === d.roomId);
       if (room) {
-        const target = labelTarget(world, room.points);
+        const target = labelTarget(add(world, d.offset), room.points, host.vp.scale);
         host.commit((p) => moveRoomLabel(p, host.floor.id, d.roomId, target));
       }
       return;
