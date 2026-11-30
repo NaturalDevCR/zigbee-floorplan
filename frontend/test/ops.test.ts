@@ -15,9 +15,11 @@ import {
   duplicateFloor,
   moveItems,
   moveRoomLabel,
+  moveVertex,
   newId,
   normalizeProject,
   placeDevice,
+  refitOpenings,
   removeFloor,
   removeItems,
   removeOpening,
@@ -608,5 +610,101 @@ describe("door openings", () => {
     const opening = copy.walls[0].openings![0];
     expect(opening.id).not.toBe(id);
     expect(opening).toMatchObject({ offset: 0.5, width: 0.9, material: "wood", swing: "right" });
+  });
+
+  describe("refit on wall resize", () => {
+    const offsets = (proj: Project, i = 0) => proj.floors[0].walls[i].openings?.map((o) => o.offset);
+    const assertValid = (proj: Project, i = 0) => {
+      const w = proj.floors[0].walls[i];
+      const len = Math.hypot(w.b.x - w.a.x, w.b.y - w.a.y);
+      const spans = (w.openings ?? []).map((o) => [o.offset - o.width / 2 / len, o.offset + o.width / 2 / len, o.width] as const);
+      spans.sort((x, y) => x[0] - y[0]);
+      spans.forEach(([lo, hi, width], k) => {
+        expect(lo).toBeGreaterThanOrEqual(-1e-9);
+        expect(hi).toBeLessThanOrEqual(1 + 1e-9);
+        expect(width + 0.1).toBeLessThanOrEqual(len + 1e-9);
+        if (k > 0) expect(lo).toBeGreaterThanOrEqual(spans[k - 1][1] - 1e-9);
+      });
+    };
+    function twoDoors() {
+      const { project, floorId, wallId } = withWall();
+      const a = addOpening(project, floorId, wallId, 0.2);
+      const b = addOpening(a.project, floorId, wallId, 0.7);
+      return { project: b.project, floorId, wallId };
+    }
+
+    it("shortening from b keeps each door's distance from a", () => {
+      const { project, floorId, wallId } = twoDoors();
+      const moved = moveVertex(project, floorId, { kind: "wall", id: wallId, end: "b" }, p(4, 0));
+      expect(offsets(moved)![0]).toBeCloseTo(0.25);
+      expect(offsets(moved)![1]).toBeCloseTo(0.875);
+      assertValid(moved);
+    });
+
+    it("shortening from a keeps each door's distance from b", () => {
+      const { project, floorId, wallId } = withWall();
+      const { project: p1 } = addOpening(project, floorId, wallId, 0.7);
+      const moved = moveVertex(p1, floorId, { kind: "wall", id: wallId, end: "a" }, p(1, 0));
+      expect(offsets(moved)![0]).toBeCloseTo(0.625);
+      assertValid(moved);
+    });
+
+    it("refits a connected wall stretched or shrunk by moveItems", () => {
+      const { project, floorId } = withFloor();
+      const { project: p1, ids } = addWalls(project, floorId, [
+        { a: p(0, 0), b: p(5, 0), thickness: 0.15, material: "drywall" },
+        { a: p(5, 0), b: p(5, 3), thickness: 0.15, material: "drywall" },
+      ]);
+      const { project: p2 } = addOpening(p1, floorId, ids[0], 0.2);
+      const shrunk = moveItems(p2, floorId, [ids[1]], p(-1, 0));
+      expect(shrunk.floors[0].walls[0].b).toEqual(p(4, 0));
+      expect(offsets(shrunk)![0]).toBeCloseTo(0.25);
+      const stretched = moveItems(p2, floorId, [ids[1]], p(1, 0));
+      expect(offsets(stretched)![0]).toBeCloseTo(1 / 6);
+    });
+
+    it("leaves doors untouched when their wall is only translated", () => {
+      const { project, floorId, wallId } = twoDoors();
+      const moved = moveItems(project, floorId, [wallId], p(2, 3));
+      expect(moved.floors[0].walls[0].openings).toEqual(project.floors[0].walls[0].openings);
+    });
+
+    it("refits doors when updateWalls changes an endpoint", () => {
+      const { project, floorId, wallId } = twoDoors();
+      const moved = updateWalls(project, floorId, [wallId], { b: p(4, 0) });
+      expect(offsets(moved)![0]).toBeCloseTo(0.25);
+      assertValid(moved);
+    });
+
+    it("packs doors that a squeeze pushes together and drops one that can no longer fit", () => {
+      const { project, floorId, wallId } = twoDoors();
+      const tight = moveVertex(project, floorId, { kind: "wall", id: wallId, end: "b" }, p(2, 0));
+      expect(tight.floors[0].walls[0].openings).toHaveLength(2);
+      assertValid(tight);
+      const squeezed = moveVertex(project, floorId, { kind: "wall", id: wallId, end: "b" }, p(1.5, 0));
+      expect(squeezed.floors[0].walls[0].openings).toHaveLength(1);
+      assertValid(squeezed);
+      const gone = moveVertex(project, floorId, { kind: "wall", id: wallId, end: "b" }, p(0.9, 0));
+      expect("openings" in gone.floors[0].walls[0]).toBe(false);
+    });
+
+    it("scales about the midpoint when both ends move", () => {
+      const prev = { id: "w", a: p(0, 0), b: p(4, 0), thickness: 0.15, material: "drywall" as const,
+        openings: [{ id: "o", offset: 0.75, width: 0.8, material: "wood" as const, swing: "right" as const }] };
+      const next = { ...prev, a: p(-1, 0), b: p(5, 0) };
+      expect(refitOpenings(prev, next)![0].offset).toBeCloseTo(0.5 + 0.25 * (4 / 6));
+      expect(refitOpenings(prev, { ...prev, a: p(1, 1), b: p(5, 1) })).toBe(prev.openings);
+    });
+
+    it("normalizeProject drops a door that overhangs its wall or is too wide for it", () => {
+      const { project } = withWall();
+      const raw = JSON.parse(JSON.stringify(project));
+      raw.floors[0].walls[0].openings = [
+        { id: "edge", offset: 0.05, width: 0.9, material: "wood", swing: "right" },
+        { id: "wide", offset: 0.5, width: 4.95, material: "wood", swing: "right" },
+        { id: "ok", offset: 0.5, width: 0.9, material: "wood", swing: "right" },
+      ];
+      expect(normalizeProject(raw).floors[0].walls[0].openings?.map((o) => o.id)).toEqual(["ok"]);
+    });
   });
 });

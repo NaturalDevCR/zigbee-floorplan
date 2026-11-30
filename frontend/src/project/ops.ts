@@ -36,6 +36,62 @@ function overlapsOpening(offset: number, width: number, wallLength: number, exis
   });
 }
 
+/** True when an opening fits on a wall of `wallLength` without overhanging either end. */
+function fitsWall(offset: number, width: number, wallLength: number): boolean {
+  if (width + 0.1 > wallLength) return false;
+  const halfT = width / 2 / wallLength;
+  return offset - halfT >= -1e-9 && offset + halfT <= 1 + 1e-9;
+}
+
+/**
+ * Openings of `prev` re-fitted to the geometry of `next`: each door keeps its distance in
+ * meters from the end that stayed put (from the midpoint when both moved), then doors are
+ * packed so none overlaps or overhangs. Doors that no longer fit are dropped.
+ */
+export function refitOpenings(prev: Wall, next: Wall): Opening[] | undefined {
+  const openings = prev.openings;
+  if (!openings) return undefined;
+  const oldLength = dist(prev.a, prev.b);
+  const length = dist(next.a, next.b);
+  if (Math.abs(oldLength - length) < SAME_POINT) return openings;
+  const aMoved = dist(prev.a, next.a) > SAME_POINT;
+  const bMoved = dist(prev.b, next.b) > SAME_POINT;
+  const k = oldLength / length;
+  const remap = (t: number) =>
+    aMoved && !bMoved ? 1 - (1 - t) * k : bMoved && !aMoved ? t * k : 0.5 + (t - 0.5) * k;
+  const slots = openings
+    .filter((o) => o.width + 0.1 <= length)
+    .map((o) => ({ o, t: remap(o.offset), half: o.width / 2 / length }))
+    .sort((x, y) => x.t - y.t);
+  let hi = 0;
+  for (const s of slots) {
+    s.t = Math.min(Math.max(s.t, hi + s.half), 1 - s.half);
+    hi = s.t + s.half;
+  }
+  let lo = 1;
+  for (let i = slots.length - 1; i >= 0; i--) {
+    slots[i].t = Math.min(slots[i].t, lo - slots[i].half);
+    lo = slots[i].t - slots[i].half;
+  }
+  const fitted = new Map<Opening, number>();
+  hi = 0;
+  for (const s of slots) {
+    if (s.t - s.half < hi - 1e-9 || !fitsWall(s.t, s.o.width, length)) continue;
+    fitted.set(s.o, s.t);
+    hi = s.t + s.half;
+  }
+  const kept = openings.filter((o) => fitted.has(o)).map((o) => ({ ...o, offset: fitted.get(o)! }));
+  return kept.length ? kept : undefined;
+}
+
+/** `w` with new endpoints and its openings re-fitted to them. */
+function reshapeWall(w: Wall, a: Pt, b: Pt): Wall {
+  const { openings: _drop, ...rest } = w;
+  const next: Wall = { ...rest, a, b };
+  const openings = refitOpenings(w, next);
+  return openings ? { ...next, openings } : next;
+}
+
 /** Random 12-hex id. Works outside secure contexts (plain-http HA). */
 export function newId(): string {
   const bytes = new Uint8Array(6);
@@ -260,7 +316,11 @@ export function updateWalls(
   const set = new Set(ids);
   return mapFloor(p, floorId, (f) => ({
     ...f,
-    walls: f.walls.map((w) => (set.has(w.id) ? { ...w, ...patch } : w)),
+    walls: f.walls.map((w) => {
+      if (!set.has(w.id)) return w;
+      const merged = { ...w, ...patch };
+      return patch.a || patch.b ? reshapeWall({ ...merged, a: w.a, b: w.b }, merged.a, merged.b) : merged;
+    }),
   }));
 }
 
@@ -309,8 +369,7 @@ export function updateOpening(
     const offset = patch.offset ?? current.offset;
     const width = patch.width ?? current.width;
     const length = dist(wall.a, wall.b);
-    const halfT = length > 0 ? width / 2 / length : Infinity;
-    if (width + 0.1 > length || offset - halfT < -1e-9 || offset + halfT > 1 + 1e-9) return p;
+    if (!fitsWall(offset, width, length)) return p;
     const others = (wall.openings ?? []).filter((o) => o.id !== openingId);
     if (overlapsOpening(offset, width, length, others)) return p;
   }
@@ -403,7 +462,7 @@ export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt)
         const fa = follows(w.a);
         const fb = follows(w.b);
         if (!fa && !fb) return w;
-        return { ...w, a: fa ? add(w.a, delta) : w.a, b: fb ? add(w.b, delta) : w.b };
+        return reshapeWall(w, fa ? add(w.a, delta) : w.a, fb ? add(w.b, delta) : w.b);
       }),
       rooms: f.rooms.map((r) =>
         set.has(r.id)
@@ -437,11 +496,13 @@ export function moveVertex(p: Project, floorId: string, ref: VertexRef, to: Pt):
     const from = wall[ref.end];
     return {
       ...f,
-      walls: f.walls.map((w) => ({
-        ...w,
-        a: dist(w.a, from) < SAME_POINT ? { ...to } : w.a,
-        b: dist(w.b, from) < SAME_POINT ? { ...to } : w.b,
-      })).filter((w) => dist(w.a, w.b) > SAME_POINT),
+      walls: f.walls
+        .map((w) => {
+          const ma = dist(w.a, from) < SAME_POINT;
+          const mb = dist(w.b, from) < SAME_POINT;
+          return ma || mb ? reshapeWall(w, ma ? { ...to } : w.a, mb ? { ...to } : w.b) : w;
+        })
+        .filter((w) => dist(w.a, w.b) > SAME_POINT),
     };
   });
 }
@@ -504,7 +565,7 @@ function normWall(raw: unknown): Wall | null {
   if (Array.isArray(w.openings)) {
     for (const item of w.openings) {
       const parsed = normOpening(item);
-      if (!parsed) continue;
+      if (!parsed || !fitsWall(parsed.offset, parsed.width, length)) continue;
       if (overlapsOpening(parsed.offset, parsed.width, length, openings)) continue;
       openings.push(parsed);
     }
