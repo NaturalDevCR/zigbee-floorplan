@@ -1,5 +1,6 @@
 import { nothing, svg, type SVGTemplateResult } from "lit";
 import { add, dist, lerp, pointInPolygon, polygonArea, polygonCentroid, projectOnSegment, roomLabelAnchor, sub } from "../geometry";
+import { itemCorners } from "../items";
 import {
   addOpening,
   addRoom,
@@ -29,6 +30,7 @@ export type Hit =
   | { kind: "opening"; wallId: string; openingId: string }
   | { kind: "room"; id: string }
   | { kind: "label"; roomId: string }
+  | { kind: "item"; id: string }
   | { kind: "building"; id: string; label: boolean };
 
 export const DEVICE_PREFIX = "dev:";
@@ -199,7 +201,7 @@ export class SelectTool implements Tool {
       this.drag = { kind: "label", roomId: hit.roomId, startScreen: screen, moved: false, offset: sub(anchor, world) };
       return;
     }
-    if (hit?.kind === "wall" || hit?.kind === "room") {
+    if (hit?.kind === "wall" || hit?.kind === "room" || hit?.kind === "item") {
       let ids = sel;
       if (ev.shiftKey) {
         ids = sel.includes(hit.id) ? sel.filter((s) => s !== hit.id) : [...sel, hit.id];
@@ -384,6 +386,7 @@ function marqueeSelect(host: ToolHost, a: Pt, b: Pt, base: string[]): string[] {
   const ids = new Set(base);
   for (const w of host.floor.walls) if (inside(w.a) && inside(w.b)) ids.add(w.id);
   for (const r of host.floor.rooms) if (r.points.every(inside)) ids.add(r.id);
+  for (const it of host.floor.items ?? []) if (itemCorners(it).every(inside)) ids.add(it.id);
   for (const [ieee, pl] of Object.entries(host.project.placements)) {
     if (pl.floorId === host.floor.id && inside(pl)) ids.add(DEVICE_PREFIX + ieee);
   }

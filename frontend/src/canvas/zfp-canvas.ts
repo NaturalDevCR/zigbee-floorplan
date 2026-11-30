@@ -13,6 +13,7 @@ import {
   wallSegmentsExcludingOpenings,
 } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
+import { ITEM_CATALOG, itemCorners } from "../items";
 import { MATERIALS } from "../materials";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
@@ -631,6 +632,10 @@ export class ZfpCanvas extends LitElement {
         }
       }
     }
+    const items = f.items ?? [];
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (pointInPolygon(w, itemCorners(items[i]))) return { kind: "item", id: items[i].id };
+    }
     let wallHit: { id: string; d: number } | null = null;
     for (const wall of f.walls) {
       const d = distToSegment(w, wall.a, wall.b);
@@ -953,6 +958,7 @@ export class ZfpCanvas extends LitElement {
                     ${this.renderGhostFloor()}
                     ${this.renderRooms(l.floor)}
                     ${this.renderWalls(l.floor)}
+                    ${this.renderItems(l.floor)}
                   </g>`,
                 )}
               </g>
@@ -1002,6 +1008,23 @@ export class ZfpCanvas extends LitElement {
       (r) => svg`<polygon class="room ${this.selection.includes(r.id) ? "selected" : ""}"
         points=${r.points.map((p) => `${p.x},${p.y}`).join(" ")}></polygon>`,
     );
+  }
+
+  private renderItems(f: Floor) {
+    const items = f.items ?? [];
+    if (!items.length) return nothing;
+    const showText = this._vp.scale >= 14;
+    return repeat(items, (it) => it.id, (it) => {
+      const sel = this.selection.includes(it.id);
+      const iconSize = Math.min(it.width, it.depth) * 0.6;
+      return svg`<g class="item ${sel ? "selected" : ""}" transform=${`translate(${it.x} ${it.y}) rotate(${it.rotation})`}>
+        <rect class="item-body" x=${-it.width / 2} y=${-it.depth / 2} width=${it.width} height=${it.depth} rx=${Math.min(it.width, it.depth) * 0.08}></rect>
+        <svg class="item-icon" x=${-iconSize / 2} y=${-iconSize / 2} width=${iconSize} height=${iconSize} viewBox="0 0 24 24">
+          <path d=${ITEM_CATALOG[it.type].icon} fill="currentColor"></path></svg>
+        ${showText && it.name ? svg`<text class="item-name" y=${it.depth / 2 + 12 / this._vp.scale}
+          font-size=${11 / this._vp.scale} text-anchor="middle">${it.name}</text>` : nothing}
+      </g>`;
+    });
   }
 
   private renderGhostFloor() {
@@ -1395,6 +1418,30 @@ export class ZfpCanvas extends LitElement {
         fill: var(--zfp-accent-soft);
         stroke: var(--zfp-accent);
         stroke-dasharray: none;
+      }
+      .item {
+        color: var(--zfp-text);
+      }
+      .item-body {
+        fill: color-mix(in srgb, var(--zfp-surface) 85%, transparent);
+        stroke: currentColor;
+        stroke-opacity: 0.55;
+        vector-effect: non-scaling-stroke;
+        stroke-width: 1.25;
+      }
+      .item.selected .item-body {
+        stroke: var(--zfp-accent);
+        stroke-opacity: 1;
+        stroke-width: 2;
+      }
+      .item-icon {
+        opacity: 0.6;
+        pointer-events: none;
+      }
+      .item-name {
+        fill: currentColor;
+        opacity: 0.75;
+        pointer-events: none;
       }
       .ghost-floor {
         pointer-events: none;

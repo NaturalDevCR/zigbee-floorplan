@@ -288,6 +288,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     const valid = new Set([
       ...(getFloor(ctrl.project, this._floorId)?.walls.map((w) => w.id) ?? []),
       ...(getFloor(ctrl.project, this._floorId)?.rooms.map((r) => r.id) ?? []),
+      ...(getFloor(ctrl.project, this._floorId)?.items?.map((it) => it.id) ?? []),
       ...Object.keys(ctrl.project.placements).map((i) => DEVICE_PREFIX + i),
       ...(ctrl.network?.devices.map((d) => DEVICE_PREFIX + d.ieee) ?? []),
     ]);
