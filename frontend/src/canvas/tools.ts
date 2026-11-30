@@ -130,14 +130,25 @@ export function labelTarget(world: Pt, poly: Pt[], scale: number): Pt {
   return pointInPolygon(inner, poly) ? inner : centroid;
 }
 
-/** Offset along its wall that a dragged opening lands on, kept clear of the wall's ends. */
+/** Offset along its wall that a dragged opening lands on, kept clear of the wall's
+ * ends and stopped against the neighbouring openings on either side. */
 function openingOffset(floor: Floor, wallId: string, openingId: string, world: Pt): number | null {
   const wall = floor.walls.find((w) => w.id === wallId);
   const opening = wall?.openings?.find((o) => o.id === openingId);
   if (!wall || !opening) return null;
   const length = dist(wall.a, wall.b);
-  const halfT = length > 0 ? Math.min(0.5, opening.width / 2 / length) : 0.5;
-  return Math.min(1 - halfT, Math.max(halfT, projectOnSegment(world, wall.a, wall.b).t));
+  if (length <= 0) return null;
+  const halfT = opening.width / 2 / length;
+  let lo = halfT;
+  let hi = 1 - halfT;
+  for (const o of wall.openings!) {
+    if (o.id === openingId) continue;
+    const gap = o.width / 2 / length + halfT + 1e-9;
+    if (o.offset < opening.offset) lo = Math.max(lo, o.offset + gap);
+    else hi = Math.min(hi, o.offset - gap);
+  }
+  if (lo > hi) return null;
+  return Math.min(hi, Math.max(lo, projectOnSegment(world, wall.a, wall.b).t));
 }
 
 // ---------- select ----------

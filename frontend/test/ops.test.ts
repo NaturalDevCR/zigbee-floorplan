@@ -527,6 +527,18 @@ describe("door openings", () => {
     expect(p2.floors[0].walls[0].openings![0]).toMatchObject({ material: "glass", swing: "left" });
   });
 
+  it("rejects an update that would make an opening overlap another or overhang the wall", () => {
+    const { project, floorId, wallId } = withWall();
+    const a = addOpening(project, floorId, wallId, 0.2);
+    const b = addOpening(a.project, floorId, wallId, 0.7);
+    const p1 = b.project;
+    expect(updateOpening(p1, floorId, wallId, a.id!, { offset: 0.6 })).toBe(p1);
+    expect(updateOpening(p1, floorId, wallId, a.id!, { width: 3 })).toBe(p1);
+    expect(updateOpening(p1, floorId, wallId, a.id!, { width: 5 })).toBe(p1);
+    expect(updateOpening(p1, floorId, wallId, a.id!, { offset: 0.35 }).floors[0].walls[0].openings![0].offset).toBe(0.35);
+    expect(updateOpening(p1, floorId, wallId, a.id!, { width: 1.2 }).floors[0].walls[0].openings![0].width).toBe(1.2);
+  });
+
   it("removes an opening", () => {
     const { project, floorId, wallId } = withWall();
     const { project: p1, id } = addOpening(project, floorId, wallId, 0.5);
@@ -575,6 +587,17 @@ describe("door openings", () => {
     expect(normalized.floors[0].walls[0].openings).toEqual([
       { id: "ok", offset: 0.2, width: 1, material: "wood", swing: "right" },
     ]);
+  });
+
+  it("addWalls gives copied openings fresh ids", () => {
+    const { project, floorId, wallId } = withWall();
+    const { project: p1, id } = addOpening(project, floorId, wallId, 0.5);
+    const src = p1.floors[0].walls[0];
+    const { project: p2 } = addWalls(p1, floorId, [{ ...src, a: p(0, 1), b: p(5, 1) }]);
+    const copy = p2.floors[0].walls[1];
+    expect(copy.openings).toHaveLength(1);
+    expect(copy.openings![0].id).not.toBe(id);
+    expect(copy.openings![0].offset).toBe(0.5);
   });
 
   it("duplicateFloor gives copied openings fresh ids", () => {

@@ -125,6 +125,19 @@ describe("SelectTool door drag", () => {
     expect(state.project.floors[0].walls[0].openings![0].offset).toBeCloseTo(1 - 0.45 / 5);
   });
 
+  it("stops the door against a neighbouring door", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    const other = addOpening(project, floorId, wallId, 0.85);
+    const { host, state } = fakeHost(other.project, floorId, { kind: "opening", wallId, openingId });
+    const tool = new SelectTool();
+    tool.down(ev(p(2.5, 0)), host);
+    tool.move(ev(p(4.5, 0)), host);
+    tool.up(ev(p(4.5, 0)), host);
+    const [moved, fixed] = state.project.floors[0].walls[0].openings!;
+    expect(moved.offset).toBeCloseTo(0.85 - 0.9 / 5);
+    expect(fixed.offset).toBe(0.85);
+  });
+
   it("a tap on a door selects its wall", () => {
     const { project, floorId, wallId, openingId } = withDoor();
     const { host, state } = fakeHost(project, floorId, { kind: "opening", wallId, openingId });

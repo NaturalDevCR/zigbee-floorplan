@@ -200,7 +200,7 @@ export function duplicateFloor(p: Project, floorId: string): { project: Project;
     walls: src.walls.map((w) => ({
       ...w,
       id: newId(),
-      ...(w.openings ? { openings: w.openings.map((o) => ({ ...o, id: newId() })) } : {}),
+      ...(w.openings ? { openings: freshOpenings(w.openings) } : {}),
     })),
     rooms: src.rooms.map((r) => ({ ...r, id: newId(), points: r.points.map((pt) => ({ ...pt })) })),
   };
@@ -240,7 +240,7 @@ export function addWalls(
 ): { project: Project; ids: string[] } {
   const created = walls
     .filter((w) => dist(w.a, w.b) > SAME_POINT)
-    .map((w) => ({ ...w, id: newId() }));
+    .map((w) => ({ ...w, id: newId(), ...(w.openings ? { openings: freshOpenings(w.openings) } : {}) }));
   return {
     project: mapFloor(p, floorId, (f) => ({ ...f, walls: [...f.walls, ...created] })),
     ids: created.map((w) => w.id),
@@ -259,6 +259,8 @@ export function updateWalls(
     walls: f.walls.map((w) => (set.has(w.id) ? { ...w, ...patch } : w)),
   }));
 }
+
+const freshOpenings = (openings: Opening[]): Opening[] => openings.map((o) => ({ ...o, id: newId() }));
 
 export function addOpening(
   p: Project,
@@ -296,6 +298,18 @@ export function updateOpening(
   openingId: string,
   patch: Partial<Omit<Opening, "id">>,
 ): Project {
+  if (patch.offset !== undefined || patch.width !== undefined) {
+    const wall = getFloor(p, floorId)?.walls.find((w) => w.id === wallId);
+    const current = wall?.openings?.find((o) => o.id === openingId);
+    if (!wall || !current) return p;
+    const offset = patch.offset ?? current.offset;
+    const width = patch.width ?? current.width;
+    const length = dist(wall.a, wall.b);
+    const halfT = length > 0 ? width / 2 / length : Infinity;
+    if (width + 0.1 > length || offset - halfT < -1e-9 || offset + halfT > 1 + 1e-9) return p;
+    const others = (wall.openings ?? []).filter((o) => o.id !== openingId);
+    if (overlapsOpening(offset, width, length, others)) return p;
+  }
   return mapFloor(p, floorId, (f) => ({
     ...f,
     walls: f.walls.map((w) =>
