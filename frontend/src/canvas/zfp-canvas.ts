@@ -17,6 +17,7 @@ import {
 } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
 import { ITEM_CATALOG, itemCorners, itemRotateHandle } from "../items";
+import { textLabelAt, textLabelCorners, textLabelShown, textLabelWidth } from "../text-labels";
 import { MATERIALS } from "../materials";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
@@ -379,7 +380,12 @@ export class ZfpCanvas extends LitElement {
   private contentBox() {
     let box: ReturnType<typeof bboxOf> = null;
     for (const { floor: f, dx, dy } of this.viewLayers()) {
-      const pts = [...f.walls.flatMap(wallPolyline), ...f.rooms.flatMap(roomPolyline), ...(f.items ?? []).flatMap(itemCorners)];
+      const pts = [
+        ...f.walls.flatMap(wallPolyline),
+        ...f.rooms.flatMap(roomPolyline),
+        ...(f.items ?? []).flatMap(itemCorners),
+        ...(f.labels ?? []).flatMap(textLabelCorners),
+      ];
       pts.push(...Object.values(this.shown.placements).filter((p) => p.floorId === f.id));
       if (f.background && this.layers.background && f.background.visible) {
         const bg = f.background;
@@ -577,6 +583,9 @@ export class ZfpCanvas extends LitElement {
       get gridSize() {
         return self.gridSize;
       },
+      get labelsVisible() {
+        return self.layers.labels;
+      },
       world: (ev) => this.eventWorld(ev),
       toScreen: (p) => toScreen(this._vp, p),
       snap: (raw, opts) => this.snap(raw, opts),
@@ -712,6 +721,10 @@ export class ZfpCanvas extends LitElement {
           return { kind: "label", roomId: room.id };
         }
       }
+    }
+    if (this.layers.labels) {
+      const textId = textLabelAt(f.labels ?? [], w, this._vp.scale);
+      if (textId) return { kind: "text", id: textId };
     }
     const items = f.items ?? [];
     for (let i = items.length - 1; i >= 0; i--) {
@@ -1052,6 +1065,7 @@ export class ZfpCanvas extends LitElement {
                     ${this.renderRoofs(l.floor)}
                     ${this.renderWalls(l.floor)}
                     ${this.renderItems(l.floor)}
+                    ${this.renderTextLabels(l.floor)}
                   </g>`,
                 )}
               </g>
@@ -1121,6 +1135,27 @@ export class ZfpCanvas extends LitElement {
         </g>
         ${showText && it.name ? svg`<text class="item-name" x=${it.x} y=${maxY + 12 / this._vp.scale}
           font-size=${11 / this._vp.scale} text-anchor="middle">${it.name}</text>` : nothing}
+      </g>`;
+    });
+  }
+
+  /** Free text in world units (scales with zoom); a surface-colored halo keeps it legible over walls. */
+  private renderTextLabels(f: Floor) {
+    if (!this.layers.labels) return nothing;
+    const scale = this._vp.scale;
+    const labels = (f.labels ?? []).filter((l) => textLabelShown(l, scale));
+    if (!labels.length) return nothing;
+    const px = 1 / scale;
+    return repeat(labels, (l) => l.id, (l) => {
+      const sel = this.selection.includes(l.id);
+      const w = textLabelWidth(l);
+      return svg`<g class="text-label ${sel ? "selected" : ""}" transform=${`translate(${l.x} ${l.y}) rotate(${l.rotation})`}>
+        ${sel
+          ? svg`<rect class="text-label-sel" x=${-w / 2 - 3 * px} y=${-l.size / 2 - 3 * px}
+              width=${w + 6 * px} height=${l.size + 6 * px} rx=${2 * px}></rect>`
+          : nothing}
+        <text font-size=${l.size} stroke-width=${Math.max(l.size * 0.2, 2 * px)}
+          text-anchor="middle" dominant-baseline="central">${l.text}</text>
       </g>`;
     });
   }
@@ -1621,6 +1656,27 @@ export class ZfpCanvas extends LitElement {
       .item-name {
         fill: currentColor;
         opacity: 0.75;
+        pointer-events: none;
+      }
+      .text-label text {
+        fill: var(--zfp-text);
+        stroke: var(--zfp-surface);
+        stroke-linejoin: round;
+        paint-order: stroke;
+        font-weight: 500;
+        pointer-events: none;
+      }
+      .text-label-sel {
+        fill: var(--zfp-accent-soft);
+        stroke: var(--zfp-accent);
+        stroke-width: 1.5;
+        vector-effect: non-scaling-stroke;
+        pointer-events: none;
+      }
+      .text-ghost {
+        fill: none;
+        stroke: var(--zfp-accent);
+        stroke-dasharray: 4 3;
         pointer-events: none;
       }
       .item-ghost {

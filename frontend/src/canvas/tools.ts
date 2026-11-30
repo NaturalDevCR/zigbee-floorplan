@@ -22,6 +22,7 @@ import {
   addOpening,
   addRoofOpening,
   addRoom,
+  addTextLabel,
   addWalls,
   backgroundOrigin,
   DEFAULT_DOOR_WIDTH,
@@ -29,6 +30,7 @@ import {
   moveItems,
   moveRoomLabel,
   moveVertex,
+  newId,
   placeDevice,
   removeItems,
   setBackgroundCrop,
@@ -42,6 +44,7 @@ import {
   type VertexRef,
 } from "../project/ops";
 import { rectFitsOutline } from "../roof";
+import { textLabelCorners, textLabelShown } from "../text-labels";
 import type { Floor, Item, ItemType, MaterialId, Project, Pt, Room, Wall } from "../types";
 import type { SnapOptions, SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
@@ -70,6 +73,7 @@ export type Hit =
   | { kind: "room"; id: string }
   | { kind: "label"; roomId: string }
   | { kind: "item"; id: string }
+  | { kind: "text"; id: string }
   | { kind: "rotate"; id: string }
   | { kind: "ridge"; roomId: string }
   | { kind: "building"; id: string; label: boolean };
@@ -87,6 +91,8 @@ export interface ToolHost {
   readonly wallHeight?: number;
   readonly itemType: ItemType;
   readonly gridSize: number;
+  /** free text labels are drawn (Labels layer on); undefined = visible */
+  readonly labelsVisible?: boolean;
   world(ev: PointerEvent | MouseEvent): Pt;
   toScreen(p: Pt): Pt;
   snap(raw: Pt, opts?: SnapOptions): SnapResult;
@@ -343,7 +349,7 @@ export class SelectTool implements Tool {
       this.drag = { kind: "label", roomId: hit.roomId, startScreen: screen, moved: false, offset: sub(anchor, world) };
       return;
     }
-    if (hit?.kind === "wall" || hit?.kind === "room" || hit?.kind === "item") {
+    if (hit?.kind === "wall" || hit?.kind === "room" || hit?.kind === "item" || hit?.kind === "text") {
       let ids = sel;
       if (ev.shiftKey) {
         ids = sel.includes(hit.id) ? sel.filter((s) => s !== hit.id) : [...sel, hit.id];
@@ -505,7 +511,8 @@ export class SelectTool implements Tool {
     }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "d") {
       const walls = host.floor.walls.filter((w) => sel.includes(w.id));
-      if (!walls.length) return false;
+      const labels = (host.floor.labels ?? []).filter((l) => sel.includes(l.id));
+      if (!walls.length && !labels.length) return false;
       const off = { x: host.gridSize * 2, y: host.gridSize * 2 };
       let ids: string[] = [];
       host.commit((p) => {
@@ -514,8 +521,13 @@ export class SelectTool implements Tool {
           host.floor.id,
           walls.map((w) => ({ ...w, a: add(w.a, off), b: add(w.b, off), ...(w.curve ? { curve: add(w.curve, off) } : {}) })),
         );
-        ids = res.ids;
-        return res.project;
+        const labelIds = labels.map(() => newId());
+        let next = res.project;
+        labels.forEach((l, i) => {
+          next = addTextLabel(next, host.floor.id, { ...l, id: labelIds[i], x: l.x + off.x, y: l.y + off.y });
+        });
+        ids = [...res.ids, ...labelIds];
+        return next;
       });
       host.select(ids);
       return true;
@@ -556,6 +568,11 @@ function marqueeSelect(host: ToolHost, a: Pt, b: Pt, base: string[]): string[] {
   for (const w of host.floor.walls) if (wallPolyline(w).every(inside)) ids.add(w.id);
   for (const r of host.floor.rooms) if (roomPolyline(r).every(inside)) ids.add(r.id);
   for (const it of host.floor.items ?? []) if (itemCorners(it).every(inside)) ids.add(it.id);
+  if (host.labelsVisible !== false) {
+    for (const l of host.floor.labels ?? []) {
+      if (textLabelShown(l, host.vp.scale) && textLabelCorners(l).every(inside)) ids.add(l.id);
+    }
+  }
   for (const [ieee, pl] of Object.entries(host.project.placements)) {
     if (pl.floorId === host.floor.id && inside(pl)) ids.add(DEVICE_PREFIX + ieee);
   }
