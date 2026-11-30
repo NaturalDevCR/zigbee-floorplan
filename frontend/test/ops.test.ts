@@ -25,6 +25,7 @@ import {
   updateFloor,
   updateWalls,
 } from "../src/project/ops";
+import type { Project } from "../src/types";
 
 const p = (x: number, y: number) => ({ x, y });
 
@@ -356,5 +357,81 @@ describe("background crop", () => {
     const raw = JSON.parse(JSON.stringify(cropped));
     const normalized = normalizeProject(raw);
     expect(normalized.floors[0].background?.crop).toBeUndefined();
+  });
+
+  it("normalizeProject drops a crop that extends outside the image", () => {
+    const { project } = withBackground();
+    const raw = JSON.parse(JSON.stringify(project));
+    raw.floors[0].background.crop = { x: 900, y: 20, w: 300, h: 200 };
+    expect(normalizeProject(raw).floors[0].background?.crop).toBeUndefined();
+    raw.floors[0].background.crop = { x: -5, y: 20, w: 300, h: 200 };
+    expect(normalizeProject(raw).floors[0].background?.crop).toBeUndefined();
+  });
+
+  it("normalizeProject drops a crop with a NaN field", () => {
+    const { project } = withBackground();
+    const raw = JSON.parse(JSON.stringify(project));
+    raw.floors[0].background.crop = { x: 10, y: NaN, w: 300, h: 200 };
+    expect(normalizeProject(raw).floors[0].background?.crop).toBeUndefined();
+    const viaJson = JSON.parse(JSON.stringify(raw));
+    expect(normalizeProject(viaJson).floors[0].background?.crop).toBeUndefined();
+  });
+
+  describe("keeps the image content in place", () => {
+    const S = 0.01;
+    function placed() {
+      const { project, floorId } = withFloor();
+      const next = setBackground(project, floorId, {
+        imageId: "a".repeat(32),
+        width: 1000,
+        height: 800,
+        x: 2,
+        y: 3,
+        scale: S,
+        rotation: 0,
+        opacity: 0.5,
+        visible: true,
+      });
+      return { project: next, floorId };
+    }
+    const origin = (p: Project) => {
+      const bg = p.floors[0].background!;
+      return { x: bg.x - (bg.crop?.x ?? 0) * bg.scale, y: bg.y - (bg.crop?.y ?? 0) * bg.scale };
+    };
+
+    it("moves bg.x/y by the crop offset when cropping an uncropped image", () => {
+      const { project, floorId } = placed();
+      const cropped = setBackgroundCrop(project, floorId, { x: 10, y: 20, w: 300, h: 200 });
+      const bg = cropped.floors[0].background!;
+      expect(bg.x).toBeCloseTo(2 + 10 * S);
+      expect(bg.y).toBeCloseTo(3 + 20 * S);
+      expect(origin(cropped).x).toBeCloseTo(2);
+      expect(origin(cropped).y).toBeCloseTo(3);
+    });
+
+    it("shifts by the difference when re-cropping", () => {
+      const { project, floorId } = placed();
+      const first = setBackgroundCrop(project, floorId, { x: 10, y: 20, w: 300, h: 200 });
+      const second = setBackgroundCrop(first, floorId, { x: 50, y: 5, w: 100, h: 100 });
+      const a = first.floors[0].background!;
+      const b = second.floors[0].background!;
+      expect(b.x - a.x).toBeCloseTo((50 - 10) * S);
+      expect(b.y - a.y).toBeCloseTo((5 - 20) * S);
+      expect(b.crop).toEqual({ x: 50, y: 5, w: 100, h: 100 });
+      expect(origin(second).x).toBeCloseTo(2);
+      expect(origin(second).y).toBeCloseTo(3);
+    });
+
+    it("restores the original origin when clearing the crop", () => {
+      const { project, floorId } = placed();
+      const first = setBackgroundCrop(project, floorId, { x: 10, y: 20, w: 300, h: 200 });
+      const second = setBackgroundCrop(first, floorId, { x: 50, y: 5, w: 100, h: 100 });
+      const cleared = setBackgroundCrop(second, floorId, undefined);
+      const bg = cleared.floors[0].background!;
+      expect(bg.crop).toBeUndefined();
+      expect(bg.x).toBeCloseTo(2);
+      expect(bg.y).toBeCloseTo(3);
+      expect(origin(cleared)).toEqual(origin(project));
+    });
   });
 });

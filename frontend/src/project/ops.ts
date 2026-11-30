@@ -184,6 +184,11 @@ export function setBackgroundCrop(p: Project, floorId: string, crop: FloorBackgr
   return mapFloor(p, floorId, (f) => {
     if (!f.background) return f;
     const background = { ...f.background };
+    const s = background.scale;
+    const originX = background.x - (background.crop?.x ?? 0) * s;
+    const originY = background.y - (background.crop?.y ?? 0) * s;
+    background.x = originX + (crop?.x ?? 0) * s;
+    background.y = originY + (crop?.y ?? 0) * s;
     if (crop) background.crop = { ...crop };
     else delete background.crop;
     return { ...f, background };

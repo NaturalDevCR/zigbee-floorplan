@@ -685,6 +685,26 @@ export class ImageTool implements Tool {
 type CropRect = { x: number; y: number; w: number; h: number };
 type CropHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "move";
 
+const MIN_CROP_PX = 2;
+
+/**
+ * Clamp a crop rect (image pixels) to the image bounds. Returns null when nothing
+ * of the image is left, undefined when the rect covers the whole image (no crop).
+ */
+export function resolveCrop(r: CropRect, width: number, height: number): CropRect | undefined | null {
+  if (![r.x, r.y, r.w, r.h].every(Number.isFinite)) return null;
+  const x0 = Math.max(0, r.x);
+  const y0 = Math.max(0, r.y);
+  const x1 = Math.min(width, r.x + r.w);
+  const y1 = Math.min(height, r.y + r.h);
+  if (x1 - x0 <= 0 || y1 - y0 <= 0) return null;
+  const crop = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  const full = crop.x <= 0.5 && crop.y <= 0.5 && crop.w >= width - 0.5 && crop.h >= height - 0.5;
+  return full ? undefined : crop;
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
 export class CropTool implements Tool {
   readonly id = "crop" as const;
   private rect: CropRect | null = null;
@@ -700,10 +720,17 @@ export class CropTool implements Tool {
     return this.drag ? "grabbing" : "crosshair";
   }
 
-  /** Pointer position in image-pixel space (world meters / bg.scale, relative to bg.x/y). */
+  /** World position of the image's top-left pixel (bg.x/y is the top-left of the cropped area). */
+  private imageOrigin(host: ToolHost): Pt {
+    const bg = host.floor.background!;
+    return { x: bg.x - (bg.crop?.x ?? 0) * bg.scale, y: bg.y - (bg.crop?.y ?? 0) * bg.scale };
+  }
+
+  /** Pointer position in image-pixel space. */
   private toImagePx(host: ToolHost, world: Pt): Pt {
     const bg = host.floor.background!;
-    return { x: (world.x - bg.x) / bg.scale, y: (world.y - bg.y) / bg.scale };
+    const o = this.imageOrigin(host);
+    return { x: (world.x - o.x) / bg.scale, y: (world.y - o.y) / bg.scale };
   }
 
   down(ev: PointerEvent, host: ToolHost): void {
@@ -715,11 +742,13 @@ export class CropTool implements Tool {
     const tol = 10 / (host.vp.scale * bg.scale);
     const r = this.rect;
     const near = (a: number, b: number) => Math.abs(a - b) <= tol;
-    let handle: CropHandle = "move";
-    const onLeft = near(px.x, r.x);
-    const onRight = near(px.x, r.x + r.w);
-    const onTop = near(px.y, r.y);
-    const onBottom = near(px.y, r.y + r.h);
+    const inX = px.x >= r.x - tol && px.x <= r.x + r.w + tol;
+    const inY = px.y >= r.y - tol && px.y <= r.y + r.h + tol;
+    const onLeft = inY && near(px.x, r.x);
+    const onRight = inY && near(px.x, r.x + r.w);
+    const onTop = inX && near(px.y, r.y);
+    const onBottom = inX && near(px.y, r.y + r.h);
+    let handle: CropHandle;
     if (onLeft && onTop) handle = "nw";
     else if (onRight && onTop) handle = "ne";
     else if (onLeft && onBottom) handle = "sw";
@@ -728,38 +757,49 @@ export class CropTool implements Tool {
     else if (onBottom) handle = "s";
     else if (onLeft) handle = "w";
     else if (onRight) handle = "e";
+    else if (px.x > r.x && px.x < r.x + r.w && px.y > r.y && px.y < r.y + r.h) handle = "move";
+    else return;
     this.drag = { handle, start: px, origin: { ...r } };
   }
 
-  private resized(px: Pt): CropRect | null {
-    if (!this.drag || !this.rect) return null;
+  private resized(px: Pt, width: number, height: number): CropRect | null {
+    if (!this.drag) return null;
     const { handle, origin } = this.drag;
-    let { x, y, w, h } = origin;
     const dx = px.x - this.drag.start.x;
     const dy = px.y - this.drag.start.y;
-    if (handle === "move") return { x: origin.x + dx, y: origin.y + dy, w, h };
-    if (handle.includes("w")) {
-      x = origin.x + dx;
-      w = origin.w - dx;
+    if (handle === "move") {
+      return {
+        x: clamp(origin.x + dx, 0, Math.max(0, width - origin.w)),
+        y: clamp(origin.y + dy, 0, Math.max(0, height - origin.h)),
+        w: origin.w,
+        h: origin.h,
+      };
     }
-    if (handle.includes("e")) w = origin.w + dx;
-    if (handle.includes("n")) {
-      y = origin.y + dy;
-      h = origin.h - dy;
-    }
-    if (handle.includes("s")) h = origin.h + dy;
-    return { x, y, w, h };
+    let left = origin.x;
+    let right = origin.x + origin.w;
+    let top = origin.y;
+    let bottom = origin.y + origin.h;
+    if (handle.includes("w")) left = clamp(left + dx, 0, right - MIN_CROP_PX);
+    if (handle.includes("e")) right = clamp(right + dx, left + MIN_CROP_PX, width);
+    if (handle.includes("n")) top = clamp(top + dy, 0, bottom - MIN_CROP_PX);
+    if (handle.includes("s")) bottom = clamp(bottom + dy, top + MIN_CROP_PX, height);
+    return { x: left, y: top, w: right - left, h: bottom - top };
   }
 
   move(ev: PointerEvent, host: ToolHost): void {
-    if (!this.drag) return;
-    const next = this.resized(this.toImagePx(host, host.world(ev)));
-    if (next && next.w > 1 && next.h > 1) this.rect = next;
+    const bg = host.floor.background;
+    if (!this.drag || !bg) return;
+    const next = this.resized(this.toImagePx(host, host.world(ev)), bg.width, bg.height);
+    if (next) this.rect = next;
     host.redraw();
   }
 
   up(): void {
     this.drag = null;
+  }
+
+  dblclick(_ev: MouseEvent, host: ToolHost): void {
+    if (this.rect) this.commit(host);
   }
 
   key(ev: KeyboardEvent, host: ToolHost): boolean {
@@ -784,13 +824,19 @@ export class CropTool implements Tool {
   private commit(host: ToolHost): void {
     const bg = host.floor.background;
     if (!bg || !this.rect) return;
-    const x = Math.max(0, this.rect.x);
-    const y = Math.max(0, this.rect.y);
-    const clamped = { x, y, w: Math.min(bg.width - x, this.rect.w), h: Math.min(bg.height - y, this.rect.h) };
-    if (clamped.w <= 0 || clamped.h <= 0) return;
-    const full = clamped.x <= 0.5 && clamped.y <= 0.5 && clamped.w >= bg.width - 0.5 && clamped.h >= bg.height - 0.5;
-    host.commit((p) => setBackgroundCrop(p, host.floor.id, full ? undefined : clamped));
+    const crop = resolveCrop(this.rect, bg.width, bg.height);
+    this.drag = null;
     this.rect = null;
+    if (crop === null) return;
+    const prev = bg.crop;
+    const same = crop === undefined
+      ? !prev
+      : !!prev && prev.x === crop.x && prev.y === crop.y && prev.w === crop.w && prev.h === crop.h;
+    if (same) {
+      host.redraw();
+      return;
+    }
+    host.commit((p) => setBackgroundCrop(p, host.floor.id, crop));
   }
 
   overlay(host: ToolHost) {
@@ -798,7 +844,8 @@ export class CropTool implements Tool {
     if (!bg) return nothing;
     const r = this.rect ?? this.seed(host);
     if (!r) return nothing;
-    const topLeft = host.toScreen({ x: bg.x + r.x * bg.scale, y: bg.y + r.y * bg.scale });
+    const o = this.imageOrigin(host);
+    const topLeft = host.toScreen({ x: o.x + r.x * bg.scale, y: o.y + r.y * bg.scale });
     const w = r.w * bg.scale * host.vp.scale;
     const h = r.h * bg.scale * host.vp.scale;
     const handles: [number, number][] = [
