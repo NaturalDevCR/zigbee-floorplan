@@ -1264,6 +1264,11 @@ export class ZfpCanvas extends LitElement {
       .bg.editing {
         outline: 2px dashed var(--zfp-accent);
       }
+      .door-hover {
+        fill: var(--zfp-accent, #fff);
+        opacity: 0.6;
+        pointer-events: none;
+      }
       .crop-dim {
         fill: rgba(0, 0, 0, 0.45);
         pointer-events: none;

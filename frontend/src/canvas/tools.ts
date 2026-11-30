@@ -1,8 +1,10 @@
 import { nothing, svg, type SVGTemplateResult } from "lit";
-import { add, dist, pointInPolygon, polygonArea, polygonCentroid, projectOnSegment, roomLabelAnchor, sub } from "../geometry";
+import { add, dist, lerp, pointInPolygon, polygonArea, polygonCentroid, projectOnSegment, roomLabelAnchor, sub } from "../geometry";
 import {
+  addOpening,
   addRoom,
   addWalls,
+  DEFAULT_DOOR_WIDTH,
   moveItems,
   moveRoomLabel,
   moveVertex,
@@ -13,11 +15,11 @@ import {
   updatePlacement,
   type VertexRef,
 } from "../project/ops";
-import type { Floor, MaterialId, Project, Pt } from "../types";
+import type { Floor, MaterialId, Project, Pt, Wall } from "../types";
 import type { SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
 
-export type ToolId = "select" | "wall" | "room" | "calibrate" | "measure" | "pan" | "image" | "crop";
+export type ToolId = "select" | "wall" | "room" | "calibrate" | "measure" | "pan" | "image" | "crop" | "door";
 
 export type Hit =
   | { kind: "device"; ieee: string }
@@ -525,6 +527,76 @@ export class RoomTool implements Tool {
   }
 }
 
+// ---------- doors ----------
+
+export class DoorTool implements Tool {
+  readonly id = "door" as const;
+  private hoverWallId: string | null = null;
+  private hoverOffset = 0.5;
+  private hoverValid = false;
+
+  cursor(): string {
+    return this.hoverWallId && this.hoverValid ? "copy" : "not-allowed";
+  }
+
+  private nearestWall(host: ToolHost, world: Pt): { wall: Wall; offset: number } | null {
+    let best: { wall: Wall; offset: number; d: number } | null = null;
+    for (const wall of host.floor.walls) {
+      const proj = projectOnSegment(world, wall.a, wall.b);
+      const d = dist(proj, world);
+      const tol = wall.thickness / 2 + 10 / host.vp.scale;
+      if (d <= tol && (!best || d < best.d)) best = { wall, offset: proj.t, d };
+    }
+    if (!best) return null;
+    // keep the default-width door inside the wall instead of hanging past an end
+    const length = dist(best.wall.a, best.wall.b);
+    const halfT = length > 0 ? Math.min(0.5, DEFAULT_DOOR_WIDTH / 2 / length) : 0.5;
+    return { wall: best.wall, offset: Math.min(1 - halfT, Math.max(halfT, best.offset)) };
+  }
+
+  down(ev: PointerEvent, host: ToolHost): void {
+    if (ev.button !== 0) return;
+    const hit = this.nearestWall(host, host.world(ev));
+    if (!hit) return;
+    let id: string | null = null;
+    host.commit((p) => {
+      const res = addOpening(p, host.floor.id, hit.wall.id, hit.offset);
+      id = res.id;
+      return res.project;
+    });
+    if (id) host.select([hit.wall.id]);
+    this.hoverValid = false;
+  }
+
+  move(ev: PointerEvent, host: ToolHost): void {
+    const hit = this.nearestWall(host, host.world(ev));
+    this.hoverWallId = hit?.wall.id ?? null;
+    this.hoverOffset = hit?.offset ?? 0.5;
+    this.hoverValid = !!hit && addOpening(host.project, host.floor.id, hit.wall.id, hit.offset).id !== null;
+    host.redraw();
+  }
+
+  up(): void {}
+
+  key(): boolean {
+    return false;
+  }
+
+  cancel(host: ToolHost): void {
+    this.hoverWallId = null;
+    this.hoverValid = false;
+    host.redraw();
+  }
+
+  overlay(host: ToolHost) {
+    if (!this.hoverWallId || !this.hoverValid) return nothing;
+    const wall = host.floor.walls.find((w) => w.id === this.hoverWallId);
+    if (!wall) return nothing;
+    const s = host.toScreen(lerp(wall.a, wall.b, this.hoverOffset));
+    return svg`<circle class="door-hover" cx=${s.x} cy=${s.y} r="6"></circle>`;
+  }
+}
+
 // ---------- two-point tools (measure / calibrate) ----------
 
 class TwoPointTool implements Tool {
@@ -883,6 +955,8 @@ export function createTool(id: ToolId): Tool {
       return new ImageTool();
     case "crop":
       return new CropTool();
+    case "door":
+      return new DoorTool();
     default:
       return new SelectTool();
   }

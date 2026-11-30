@@ -62,6 +62,7 @@ import {
   mdiUndo,
   mdiUpload,
   mdiVectorPolygon,
+  mdiDoor,
   mdiWall,
   mdiEyeOutline,
   mdiEyeOffOutline,
@@ -705,7 +706,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       return;
     }
     if (mod || ev.altKey) return;
-    const tools: Record<string, ToolId> = { v: "select", w: "wall", r: "room", m: "measure", h: "pan", c: "calibrate" };
+    const tools: Record<string, ToolId> = { v: "select", w: "wall", r: "room", d: "door", m: "measure", h: "pan", c: "calibrate" };
     if (editing && tools[key]) {
       if (key === "c" && !getFloor(this.project, this._floorId)?.background) return;
       this.setTool(tools[key]);
@@ -899,6 +900,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       ${tool("select", mdiCursorDefaultOutline, "tool.select", "V")}
       ${tool("wall", mdiWall, "tool.wall", "W")}
       ${tool("room", mdiVectorPolygon, "tool.room", "R")}
+      ${tool("door", mdiDoor, "tool.door", "D", !floor)}
       ${tool("measure", mdiRuler, "tool.measure", "M")}
       ${tool("calibrate", mdiRulerSquareCompass, "tool.calibrate", "C", !floor?.background)}
       ${tool("pan", mdiHandBackRightOutline, "tool.pan", "H")}

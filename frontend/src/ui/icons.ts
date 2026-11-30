@@ -20,6 +20,7 @@ export {
   mdiCursorDefaultOutline,
   mdiDeleteOutline,
   mdiDevices,
+  mdiDoor,
   mdiDotsVertical,
   mdiDownload,
   mdiEyeOffOutline,

@@ -18,7 +18,7 @@ import type {
 export const DEFAULT_FLOOR_HEIGHT = 2.7;
 export const DEFAULT_WALL_THICKNESS = 0.15;
 const SAME_POINT = 1e-6;
-const DEFAULT_DOOR_WIDTH = 0.9;
+export const DEFAULT_DOOR_WIDTH = 0.9;
 
 /** True when an opening of `width` at `offset` (both in the wall's 0..1 parametrization,
  * `width` converted via `wallLength`) would overlap any opening already in `existing`. */
