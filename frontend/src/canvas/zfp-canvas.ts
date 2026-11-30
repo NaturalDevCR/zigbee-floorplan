@@ -1,6 +1,6 @@
 import { css, html, LitElement, nothing, svg, type PropertyValues, type SVGTemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { bboxOf, dist, distToSegment, pointInPolygon, polygonArea, polygonCentroid, unionBBox } from "../geometry";
+import { bboxOf, dist, distToSegment, pointInPolygon, polygonArea, roomLabelAnchor, unionBBox } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
 import { MATERIALS } from "../materials";
 import type { RfResult } from "../rf/engine";
@@ -964,14 +964,8 @@ export class ZfpCanvas extends LitElement {
 
   private renderRoomLabels(f: Floor, dx = 0, dy = 0) {
     if (this._vp.scale < 14) return nothing;
-    const at = (p: Pt) => toScreen(this._vp, { x: p.x + dx, y: p.y + dy });
     return repeat(f.rooms, (r) => r.id, (r) => {
-      // top-left corner keeps labels clear of devices, which tend to sit mid-room
-      const box = bboxOf(r.points)!;
-      let anchor = at({ x: box.minX, y: box.minY });
-      anchor = { x: anchor.x + 10, y: anchor.y + 18 };
-      const local = toWorld(this._vp, anchor);
-      if (!pointInPolygon({ x: local.x - dx, y: local.y - dy }, r.points)) anchor = at(polygonCentroid(r.points));
+      const anchor = toScreen(this._vp, roomLabelAnchor(r, this._vp.scale, { x: dx, y: dy }));
       return svg`<g class="room-label" transform="translate(${anchor.x} ${anchor.y})">
         <text>${r.name}</text>
         <text class="area" dy="14">${polygonArea(r.points).toFixed(1)} m²</text>
