@@ -97,6 +97,8 @@ export interface ToolHost {
   readonly wallHeight?: number;
   readonly itemType: ItemType;
   readonly gridSize: number;
+  /** devices layer off: hidden devices can't be marquee-selected */
+  readonly devicesHidden?: boolean;
   /** free text labels are drawn (Labels layer on); undefined = visible */
   readonly labelsVisible?: boolean;
   world(ev: PointerEvent | MouseEvent): Pt;
@@ -625,8 +627,10 @@ function marqueeSelect(host: ToolHost, a: Pt, b: Pt, base: string[]): string[] {
       if (textLabelShown(l, host.vp.scale) && textLabelCorners(l).every(inside)) ids.add(l.id);
     }
   }
-  for (const [ieee, pl] of Object.entries(host.project.placements)) {
-    if (pl.floorId === host.floor.id && inside(pl)) ids.add(DEVICE_PREFIX + ieee);
+  if (!host.devicesHidden) {
+    for (const [ieee, pl] of Object.entries(host.project.placements)) {
+      if (pl.floorId === host.floor.id && inside(pl)) ids.add(DEVICE_PREFIX + ieee);
+    }
   }
   return [...ids];
 }

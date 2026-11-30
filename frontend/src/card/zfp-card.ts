@@ -150,13 +150,14 @@ export class ZigbeeFloorplanCard extends LitElement {
     }
     const layers = this.layers();
     const floorIds = this.displayedFloorIds();
-    if (floorIds.length && this.rfClient && (layers.heatmap || layers.suggestions)) {
+    const suggest = layers.devices && layers.suggestions;
+    if (floorIds.length && this.rfClient && (layers.heatmap || suggest)) {
       this.rfClient.request({
         project: rfProject(ctrl.project),
         devices: (ctrl.network?.devices ?? []).map((d) => ({ ieee: d.ieee, type: d.type })),
         links: ctrl.network?.links ?? [],
         floorIds,
-        suggest: layers.suggestions,
+        suggest,
       });
     }
     void this.resolveImages();

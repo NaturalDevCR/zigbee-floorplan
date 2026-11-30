@@ -212,3 +212,23 @@ describe("coordinate readout", () => {
     expect(flat(snapMarker(host, { pt: p(1, 2), kind: "grid" }, true))).toContain("1, 2");
   });
 });
+
+describe("SelectTool marquee with the devices layer off", () => {
+  it("leaves hidden devices out of the selection", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(2, 0), thickness: 0.1, material: "drywall" }]);
+    const q = placeDevice(p1, "0xabc", { floorId, x: 1, y: 1, height: 1 });
+    const drag = (host: ToolHost) => {
+      const tool = new SelectTool();
+      tool.down(ev(p(-1, -1)), host);
+      tool.move(ev(p(3, 3)), host);
+      tool.up(ev(p(3, 3)), host);
+    };
+    const shown = fakeHost(q, floorId);
+    drag(shown.host);
+    expect(shown.state.selection.sort()).toEqual([ids[0], "dev:0xabc"].sort());
+    const hidden = fakeHost(q, floorId);
+    drag({ ...hidden.host, devicesHidden: true });
+    expect(hidden.state.selection).toEqual([ids[0]]);
+  });
+});

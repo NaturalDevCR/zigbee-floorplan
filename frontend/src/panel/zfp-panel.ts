@@ -712,9 +712,17 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._drawer = true;
   }
 
+  /** Placing or locating a device needs the devices layer visible. */
+  private revealDevices(): void {
+    if (this._layers.devices) return;
+    this._layers = { ...this._layers, devices: true };
+    this.persistPrefs();
+  }
+
   private locate(ieee: string): void {
     const pl = this.project.placements[ieee];
     if (!pl) return;
+    this.revealDevices();
     if (!this.isDisplayed(ieee)) this.setFloor(pl.floorId);
     this._highlight = ieee;
     this.updateComplete.then(() => this.canvas?.centerOnDevice(ieee));
@@ -1054,17 +1062,20 @@ export class ZigbeeFloorplanPanel extends LitElement {
 
   private renderLayers(): TemplateResult {
     const t = this.t;
-    const toggle = (key: keyof Layers, label: I18nKey) =>
-      html`<label class="layer-row"><span>${t(label)}</span>
-        <input type="checkbox" .checked=${this._layers[key]} @change=${(e: Event) => {
+    // links and suggestions are drawn between devices: no devices, nothing to toggle
+    const toggle = (key: keyof Layers, label: I18nKey, disabled = false) =>
+      html`<label class="layer-row ${disabled ? "disabled" : ""}"><span>${t(label)}</span>
+        <input type="checkbox" .checked=${this._layers[key]} ?disabled=${disabled} @change=${(e: Event) => {
           this._layers = { ...this._layers, [key]: (e.target as HTMLInputElement).checked };
           this.persistPrefs();
         }} /></label>`;
     return html`<div class="popover">
       ${toggle("heatmap", "layers.heatmap")}
-      ${toggle("links", "layers.links")}
+      ${toggle("devices", "layers.devices")}
+      ${toggle("links", "layers.links", !this._layers.devices)}
+      ${toggle("suggestions", "layers.suggestions", !this._layers.devices)}
       ${toggle("labels", "layers.labels")}
-      ${toggle("suggestions", "layers.suggestions")}
+      ${toggle("measurements", "layers.measurements")}
       ${toggle("background", "layers.background")}
       ${toggle("ghost", "layers.ghost_floor")}
       ${toggle("roof", "layers.roof")}
@@ -1193,6 +1204,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       openDevice: (ieee) => this.openDevice(ieee),
       startPlacing: (ieee) => {
         this._placing = ieee;
+        this.revealDevices();
         if (this.narrow) this._drawer = false;
       },
       unplace: (ieee) => this.edit((p) => unplaceDevice(p, ieee)),
@@ -1223,7 +1235,10 @@ export class ZigbeeFloorplanPanel extends LitElement {
     const tab = tabs.some(([id]) => id === this._tab) ? this._tab : "devices";
     return html`<aside class="drawer"
       @zfp-locate=${(e: CustomEvent<{ ieee: string }>) => this.locate(e.detail.ieee)}
-      @zfp-place=${(e: CustomEvent<{ ieee: string }>) => (this._placing = e.detail.ieee)}
+      @zfp-place=${(e: CustomEvent<{ ieee: string }>) => {
+        this._placing = e.detail.ieee;
+        this.revealDevices();
+      }}
       @zfp-unplace=${(e: CustomEvent<{ ieee: string }>) => {
         this.edit((p) => unplaceDevice(p, e.detail.ieee));
         this._selection = [];
@@ -1664,6 +1679,13 @@ export class ZigbeeFloorplanPanel extends LitElement {
       }
       .layer-row:hover {
         background: var(--zfp-surface-2);
+      }
+      .layer-row.disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .layer-row.disabled:hover {
+        background: none;
       }
       .segmented.full {
         display: flex;

@@ -568,6 +568,9 @@ export class ZfpCanvas extends LitElement {
       get gridSize() {
         return self.gridSize;
       },
+      get devicesHidden() {
+        return !self.layers.devices;
+      },
       get labelsVisible() {
         return self.layers.labels;
       },
@@ -628,12 +631,15 @@ export class ZfpCanvas extends LitElement {
     const w = toWorld(this._vp, s);
     const knob = includeGeometry ? this.rotateKnob() : null;
     if (knob && dist(knob.knob, s) <= 8) return { kind: "selrotate" };
-    let best: { ieee: string; d: number } | null = null;
-    for (const [ieee, { pt }] of this.viewPositions()) {
-      const d = dist(toScreen(this._vp, pt), s);
-      if (d <= DEVICE_R + 4 && (!best || d < best.d)) best = { ieee, d };
+    // hidden devices can't be clicked or dragged
+    if (this.layers.devices) {
+      let best: { ieee: string; d: number } | null = null;
+      for (const [ieee, { pt }] of this.viewPositions()) {
+        const d = dist(toScreen(this._vp, pt), s);
+        if (d <= DEVICE_R + 4 && (!best || d < best.d)) best = { ieee, d };
+      }
+      if (best) return { kind: "device", ieee: best.ieee };
     }
-    if (best) return { kind: "device", ieee: best.ieee };
     if (this.site) {
       // labels first: they sit above the footprint and open the building
       for (const fp of [...this.footprints()].reverse()) {
@@ -1051,11 +1057,11 @@ export class ZfpCanvas extends LitElement {
                 )}
               </g>
               ${this.renderFootprints()}
-              ${this.layers.links ? this.renderLinks(devices) : nothing}
+              ${this.layers.devices && this.layers.links ? this.renderLinks(devices) : nothing}
               ${this.layers.labels ? layers.map((l) => this.renderRoomLabels(l.floor, l.dx, l.dy)) : nothing}
               ${f && !this.site ? this.renderSelectionHandles(f) : nothing}
-              ${this.layers.suggestions ? this.renderSuggestions() : nothing}
-              ${this.renderDevices(devices)}
+              ${this.layers.devices && this.layers.suggestions ? this.renderSuggestions() : nothing}
+              ${this.layers.devices ? this.renderDevices(devices) : nothing}
               ${this.renderGhost(devices)}
               ${this.activeTool ? this.activeTool.overlay(this.host()) : nothing}`
             : nothing}
