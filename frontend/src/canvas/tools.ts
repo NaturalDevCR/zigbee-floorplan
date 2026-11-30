@@ -18,6 +18,7 @@ import { ITEM_CATALOG, itemCorners } from "../items";
 import {
   addItem,
   addOpening,
+  addRoofOpening,
   addRoom,
   addWalls,
   DEFAULT_DOOR_WIDTH,
@@ -28,6 +29,7 @@ import {
   removeItems,
   setBackgroundCrop,
   setRoomEdgeCurve,
+  setRoomRoof,
   setWallCurve,
   unplaceDevice,
   updateItem,
@@ -35,11 +37,22 @@ import {
   updatePlacement,
   type VertexRef,
 } from "../project/ops";
-import type { Floor, Item, ItemType, MaterialId, Project, Pt, Wall } from "../types";
+import type { Floor, Item, ItemType, MaterialId, Project, Pt, Room, Wall } from "../types";
 import type { SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
 
-export type ToolId = "select" | "wall" | "room" | "calibrate" | "measure" | "pan" | "image" | "crop" | "door" | "item";
+export type ToolId =
+  | "select"
+  | "wall"
+  | "room"
+  | "calibrate"
+  | "measure"
+  | "pan"
+  | "image"
+  | "crop"
+  | "door"
+  | "item"
+  | "skylight";
 
 export type CurveRef = { kind: "wall"; id: string } | { kind: "room"; id: string; edge: number };
 
@@ -53,6 +66,7 @@ export type Hit =
   | { kind: "label"; roomId: string }
   | { kind: "item"; id: string }
   | { kind: "rotate"; id: string }
+  | { kind: "ridge"; roomId: string }
   | { kind: "building"; id: string; label: boolean };
 
 export const DEVICE_PREFIX = "dev:";
@@ -207,6 +221,35 @@ export function applyCurveHandle(p: Project, floorId: string, ref: CurveRef, e: 
     : setRoomEdgeCurve(p, floorId, ref.id, ref.edge, control);
 }
 
+const RIDGE_HANDLE_PX = 22;
+
+/** Ridge-direction handle of a sloped roof: on the line from the room's centroid along the ridge,
+ * `RIDGE_HANDLE_PX` screen pixels beyond the outline (pass Infinity for the outline point itself). */
+export function ridgeHandle(room: Room, scale: number): Pt | null {
+  if (!room.roof || room.roof.shape === "flat") return null;
+  const poly = roomPolyline(room);
+  const c = polygonCentroid(poly);
+  const a = (room.roof.ridgeAngleDeg * Math.PI) / 180;
+  const u = { x: Math.cos(a), y: Math.sin(a) };
+  const reach = Math.max(...poly.map((pt) => (pt.x - c.x) * u.x + (pt.y - c.y) * u.y)) + RIDGE_HANDLE_PX / scale;
+  return { x: c.x + u.x * reach, y: c.y + u.y * reach };
+}
+
+/** Ridge angle (degrees, 0 = +x) pointing from the room's centroid at `world`; Shift-free drags snap to 15°. */
+function ridgeAngleToward(room: Room, world: Pt, free: boolean): number {
+  const c = polygonCentroid(roomPolyline(room));
+  const deg = (Math.atan2(world.y - c.y, world.x - c.x) * 180) / Math.PI;
+  const snapped = free ? deg : Math.round(deg / 15) * 15;
+  return ((snapped % 360) + 360) % 360;
+}
+
+/** `p` with the room's ridge turned toward `world`, or `p` unchanged when the room has no roof. */
+function aimRidge(p: Project, floor: Floor, roomId: string, world: Pt, free: boolean): Project {
+  const room = floor.rooms.find((r) => r.id === roomId);
+  if (!room?.roof) return p;
+  return setRoomRoof(p, floor.id, roomId, { ...room.roof, ridgeAngleDeg: ridgeAngleToward(room, world, free) });
+}
+
 // ---------- select ----------
 
 type Drag =
@@ -217,6 +260,7 @@ type Drag =
   | { kind: "opening"; wallId: string; openingId: string; startScreen: Pt; moved: boolean }
   | { kind: "rotate"; id: string; startScreen: Pt; moved: boolean }
   | { kind: "curve"; ref: CurveRef; startScreen: Pt; moved: boolean }
+  | { kind: "ridge"; roomId: string; startScreen: Pt; moved: boolean }
   | { kind: "marquee"; start: Pt; startScreen: Pt; current: Pt; additive: boolean };
 
 export class SelectTool implements Tool {
@@ -226,7 +270,9 @@ export class SelectTool implements Tool {
 
   cursor(): string {
     const kind = this.drag?.kind;
-    return kind === "move" || kind === "device" || kind === "opening" || kind === "rotate" || kind === "curve" ? "grabbing" : "default";
+    return kind === "move" || kind === "device" || kind === "opening" || kind === "rotate" || kind === "curve" || kind === "ridge"
+      ? "grabbing"
+      : "default";
   }
 
   down(ev: PointerEvent, host: ToolHost): void {
@@ -248,6 +294,10 @@ export class SelectTool implements Tool {
     }
     if (hit?.kind === "curve") {
       this.drag = { kind: "curve", ref: hit.ref, startScreen: screen, moved: false };
+      return;
+    }
+    if (hit?.kind === "ridge") {
+      this.drag = { kind: "ridge", roomId: hit.roomId, startScreen: screen, moved: false };
       return;
     }
     if (hit?.kind === "rotate") {
@@ -321,6 +371,8 @@ export class SelectTool implements Tool {
     } else if (d.kind === "curve") {
       const e = curveEdge(host.floor, d.ref);
       if (e) host.setPreview(applyCurveHandle(host.project, host.floor.id, d.ref, e, world, 8 / host.vp.scale));
+    } else if (d.kind === "ridge") {
+      host.setPreview(aimRidge(host.project, host.floor, d.roomId, world, ev.shiftKey));
     }
   }
 
@@ -349,6 +401,10 @@ export class SelectTool implements Tool {
     if (d.kind === "curve") {
       const e = curveEdge(host.floor, d.ref);
       if (e) host.commit((p) => applyCurveHandle(p, host.floor.id, d.ref, e, world, 8 / host.vp.scale));
+      return;
+    }
+    if (d.kind === "ridge") {
+      host.commit((p) => aimRidge(p, host.floor, d.roomId, world, ev.shiftKey));
       return;
     }
     if (d.kind === "rotate") {
@@ -716,6 +772,75 @@ export class DoorTool implements Tool {
     if (!wall) return nothing;
     const s = host.toScreen(lerp(wall.a, wall.b, this.hoverOffset));
     return svg`<circle class="door-hover" cx=${s.x} cy=${s.y} r="6"></circle>`;
+  }
+}
+
+// ---------- skylights ----------
+
+export class SkylightTool implements Tool {
+  readonly id = "skylight" as const;
+  private start: Pt | null = null;
+  private current: Pt | null = null;
+
+  private room(host: ToolHost): Room | undefined {
+    return host.floor.rooms.find((r) => host.selection.includes(r.id) && r.roof);
+  }
+
+  cursor(host: ToolHost): string {
+    return this.room(host) ? "crosshair" : "not-allowed";
+  }
+
+  down(ev: PointerEvent, host: ToolHost): void {
+    if (ev.button !== 0 || !this.room(host)) return;
+    this.start = host.snap(host.world(ev), { gridOnly: true, free: ev.shiftKey }).pt;
+    this.current = this.start;
+  }
+
+  move(ev: PointerEvent, host: ToolHost): void {
+    if (!this.start) return;
+    this.current = host.snap(host.world(ev), { gridOnly: true, free: ev.shiftKey }).pt;
+    host.redraw();
+  }
+
+  private corners(): Pt[] | null {
+    if (!this.start || !this.current) return null;
+    const x0 = Math.min(this.start.x, this.current.x);
+    const x1 = Math.max(this.start.x, this.current.x);
+    const y0 = Math.min(this.start.y, this.current.y);
+    const y1 = Math.max(this.start.y, this.current.y);
+    if (x1 - x0 < 0.1 || y1 - y0 < 0.1) return null;
+    return [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+  }
+
+  up(_ev: PointerEvent, host: ToolHost): void {
+    const room = this.room(host);
+    const pts = this.corners();
+    this.start = this.current = null;
+    host.redraw();
+    if (!room || !pts) return;
+    const outline = roomPolyline(room);
+    if (!pts.every((pt) => pointInPolygon(pt, outline))) return;
+    host.commit((p) => addRoofOpening(p, host.floor.id, room.id, pts).project);
+  }
+
+  key(ev: KeyboardEvent, host: ToolHost): boolean {
+    if (ev.key === "Escape" && this.start) {
+      this.cancel(host);
+      return true;
+    }
+    return false;
+  }
+
+  cancel(host: ToolHost): void {
+    this.start = this.current = null;
+    host.redraw();
+  }
+
+  overlay(host: ToolHost) {
+    const pts = this.corners();
+    if (!pts) return nothing;
+    const s = pts.map((pt) => host.toScreen(pt));
+    return svg`<polygon class="skylight-preview" points=${s.map((q) => `${q.x},${q.y}`).join(" ")}></polygon>`;
   }
 }
 
@@ -1130,6 +1255,8 @@ export function createTool(id: ToolId): Tool {
       return new DoorTool();
     case "item":
       return new ItemTool();
+    case "skylight":
+      return new SkylightTool();
     default:
       return new SelectTool();
   }

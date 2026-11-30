@@ -20,6 +20,8 @@ import {
   removeBuilding,
   removeFloor,
   removeOpening,
+  removeRoofOpening,
+  setRoomRoof,
   siteLevels,
   updateBuilding,
   setBackground,
@@ -412,7 +414,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._site = false;
     this._selection = [];
     this._placing = null;
-    if (this._tool === "calibrate" || this._tool === "image" || this._tool === "crop") this._tool = "select";
+    if (this._tool === "calibrate" || this._tool === "image" || this._tool === "crop" || this._tool === "skylight") this._tool = "select";
     if (this._tab === "buildings") this._tab = "floor";
     this.afterViewChange();
   }
@@ -1113,6 +1115,8 @@ export class ZigbeeFloorplanPanel extends LitElement {
       editOpening: (wallId, openingId, patch) => this.edit((p) => updateOpening(p, fid, wallId, openingId, patch)),
       removeOpening: (wallId, openingId) => this.edit((p) => removeOpening(p, fid, wallId, openingId)),
       editRoom: (id, patch) => this.edit((p) => updateRoom(p, fid, id, patch)),
+      editRoof: (roomId, roof) => this.edit((p) => setRoomRoof(p, fid, roomId, roof)),
+      removeSkylight: (roomId, id) => this.edit((p) => removeRoofOpening(p, fid, roomId, id)),
       editItem: (id, patch) => this.edit((p) => updateItem(p, fid, id, patch)),
       editPlacement: (ieee, patch) => this.edit((p) => updatePlacement(p, ieee, patch)),
       editFloor: (patch) => this.edit((p) => updateFloor(p, fid, patch)),

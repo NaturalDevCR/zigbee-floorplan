@@ -10,7 +10,22 @@ import { txDefault } from "../rf/model";
 import { BUILDING_COLORS, floorsOf } from "../project/ops";
 import { getTopology } from "../topology";
 import { ITEM_CATALOG } from "../items";
-import type { Building, Floor, Item, MaterialId, NetworkState, Opening, Placement, Project, RfSettings, Room, Wall, ZDevice } from "../types";
+import type {
+  Building,
+  Floor,
+  Item,
+  MaterialId,
+  NetworkState,
+  Opening,
+  Placement,
+  Project,
+  RfSettings,
+  Roof,
+  RoofShape,
+  Room,
+  Wall,
+  ZDevice,
+} from "../types";
 import { deviceHealth, HEALTH_COLOR, isWeakRssi, LQI_WEAK, lqiColor, TYPE_COLOR, TYPE_ICON } from "../ui/device-style";
 import {
   icon,
@@ -50,6 +65,8 @@ export interface PaneContext {
   editOpening(wallId: string, openingId: string, patch: Partial<Omit<Opening, "id">>): void;
   removeOpening(wallId: string, openingId: string): void;
   editRoom(id: string, patch: Partial<Room>): void;
+  editRoof(roomId: string, roof: Roof | undefined): void;
+  removeSkylight(roomId: string, id: string): void;
   editItem(id: string, patch: Partial<Omit<Item, "id">>): void;
   editPlacement(ieee: string, patch: Partial<Placement>): void;
   editFloor(patch: Partial<Floor>): void;
@@ -63,7 +80,7 @@ export interface PaneContext {
   locateSuggestion(index: number): void;
   uploadImage(): void;
   removeImage(): void;
-  setTool(tool: "calibrate" | "image" | "crop" | "select"): void;
+  setTool(tool: "calibrate" | "image" | "crop" | "select" | "skylight"): void;
   activeTool: string;
   deleteFloor(): void;
   duplicateFloor(): void;
@@ -197,6 +214,7 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
           @change=${(e: Event) => ctx.editRoom(room.id, { name: (e.target as HTMLInputElement).value })}
       /></label>
       <div class="kv"><span>${t("inspector.area")}</span><b>${fmt(polygonArea(roomPolyline(room)), 1)} m²</b></div>
+      ${renderRoof(ctx, floor, room)}
     </section>`);
   }
   const items = (floor.items ?? []).filter((it) => selection.includes(it.id));
@@ -218,6 +236,40 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
       ${deviceIds.map((ieee) => deviceRow(ctx, ieee, ctx.network?.devices.find((d) => d.ieee === ieee)))}</section>`);
   }
   return html`${parts}`;
+}
+
+function renderRoof(ctx: PaneContext, floor: Floor, room: Room): TemplateResult {
+  const { t } = ctx;
+  const roof = room.roof;
+  const sloped = !!roof && roof.shape !== "flat";
+  return html`<div class="section-title">${t("roof.title")}</div>
+    <label class="field"><span>${t("roof.shape")}</span>
+      <select ?disabled=${!ctx.canEdit} @change=${(e: Event) => {
+        const v = (e.target as HTMLSelectElement).value;
+        if (v === "none") return ctx.editRoof(room.id, undefined);
+        const prev = roof ?? { lowHeight: floor.height, highHeight: floor.height + 1.5, ridgeAngleDeg: 0 };
+        ctx.editRoof(room.id, { ...prev, shape: v as RoofShape });
+      }}>
+        ${(["none", "flat", "shed", "gable"] as const).map((s) => html`<option value=${s}
+          ?selected=${(roof?.shape ?? "none") === s}>${t(`roof.shape_${s}` as I18nKey)}</option>`)}
+      </select></label>
+    ${roof
+      ? html`<div class="row">
+            ${numberField(t("roof.low"), roof.lowHeight, (v) => ctx.editRoof(room.id, { ...roof, lowHeight: Math.max(0.5, v) }), { min: 0.5, step: 0.1, disabled: !ctx.canEdit })}
+            ${numberField(t("roof.high"), roof.highHeight, (v) => ctx.editRoof(room.id, { ...roof, highHeight: v }), { min: roof.lowHeight, step: 0.1, disabled: !ctx.canEdit || !sloped })}
+          </div>
+          ${numberField(t("roof.angle"), Math.round(roof.ridgeAngleDeg * 10) / 10, (v) => ctx.editRoof(room.id, { ...roof, ridgeAngleDeg: ((v % 360) + 360) % 360 }), { step: 15, disabled: !ctx.canEdit || !sloped })}
+          <div class="kv"><span>${t("roof.skylights")}</span><b>${roof.openings?.length ?? 0}</b></div>
+          ${(roof.openings ?? []).map((o, i) => html`<div class="kv"><span>${t("roof.skylight")} ${i + 1}</span>
+            ${ctx.canEdit
+              ? html`<button class="btn small danger" title=${t("action.remove")} aria-label=${t("action.remove")}
+                  @click=${() => ctx.removeSkylight(room.id, o.id)}>${icon(mdiDeleteOutline, 16)}</button>`
+              : nothing}</div>`)}
+          ${ctx.canEdit
+            ? html`<button class="btn small ${ctx.activeTool === "skylight" ? "primary" : ""}"
+                @click=${() => ctx.setTool(ctx.activeTool === "skylight" ? "select" : "skylight")}>${t("roof.add_skylight")}</button>`
+            : nothing}`
+      : nothing}`;
 }
 
 function renderDeviceInspector(ctx: PaneContext, ieee: string): TemplateResult {

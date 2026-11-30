@@ -41,6 +41,7 @@ import {
   curveHandlePos,
   DEVICE_PREFIX,
   placeAt,
+  ridgeHandle,
   type CurveRef,
   type Hit,
   type Tool,
@@ -652,6 +653,10 @@ export class ZfpCanvas extends LitElement {
       const e = curveEdge(f, ref);
       if (e && dist(toScreen(this._vp, curveHandlePos(e)), s) <= handleTol) return { kind: "curve", ref };
     }
+    for (const room of this.ridgeRooms(f)) {
+      const h = ridgeHandle(room, this._vp.scale);
+      if (h && dist(toScreen(this._vp, h), s) <= handleTol) return { kind: "ridge", roomId: room.id };
+    }
     for (const it of f.items ?? []) {
       if (!this.selection.includes(it.id)) continue;
       if (dist(toScreen(this._vp, itemRotateHandle(it, this._vp.scale)), s) <= handleTol) return { kind: "rotate", id: it.id };
@@ -1218,6 +1223,12 @@ export class ZfpCanvas extends LitElement {
     ];
   }
 
+  /** Selected rooms that get a ridge-direction handle (sloped roof, roof layer shown). */
+  private ridgeRooms(f: Floor): Room[] {
+    if (!this.layers.roof || this.tool !== "select") return [];
+    return f.rooms.filter((r) => this.selection.includes(r.id) && r.roof && r.roof.shape !== "flat");
+  }
+
   private renderSelectionHandles(f: Floor) {
     if (!this.editable || this.tool !== "select") return nothing;
     const pts: Pt[] = [];
@@ -1247,7 +1258,16 @@ export class ZfpCanvas extends LitElement {
       const c = toScreen(this._vp, curveHandlePos(e));
       return svg`<path class="handle curve" d=${`M${c.x} ${c.y - 6}L${c.x + 6} ${c.y}L${c.x} ${c.y + 6}L${c.x - 6} ${c.y}Z`}></path>`;
     });
-    return svg`${doors}${diamonds}${vertexHandles}${grips}`;
+    const ridges = this.ridgeRooms(f).map((r) => {
+      const h = ridgeHandle(r, this._vp.scale);
+      const base = ridgeHandle(r, Infinity);
+      if (!h || !base) return nothing;
+      const s = toScreen(this._vp, h);
+      const b = toScreen(this._vp, base);
+      return svg`<line class="ridge-stem" x1=${b.x} y1=${b.y} x2=${s.x} y2=${s.y}></line>
+        <circle class="handle ridge" cx=${s.x} cy=${s.y} r="6"></circle>`;
+    });
+    return svg`${doors}${diamonds}${vertexHandles}${grips}${ridges}`;
   }
 
   private renderLinks(devices: Map<string, ZDevice>) {
@@ -1682,6 +1702,21 @@ export class ZfpCanvas extends LitElement {
       .rotate-stem {
         stroke: var(--zfp-accent);
         stroke-width: 1;
+      }
+      .handle.ridge {
+        fill: var(--zfp-warning);
+        stroke: var(--zfp-surface);
+        cursor: grab;
+      }
+      .ridge-stem {
+        stroke: var(--zfp-warning);
+        stroke-width: 1;
+      }
+      .skylight-preview {
+        fill: color-mix(in srgb, #7cc4e4 25%, transparent);
+        stroke: #4f8fb3;
+        stroke-dasharray: 4 3;
+        pointer-events: none;
       }
       .link {
         stroke-linecap: round;
