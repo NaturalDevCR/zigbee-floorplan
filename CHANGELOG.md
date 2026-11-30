@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0
+
+- Room labels can be dragged anywhere inside their room; double-click puts a label back at its automatic spot.
+- Background images can be cropped without changing the uploaded file, and the image stays in place so walls stay aligned.
+- Ghost floor: show another floor's outline underneath the current one to line floors up.
+- Doors are real openings in a wall, with material, width and swing direction. They can be slid along the wall, and Zigbee signal passes through the opening.
+- Furniture: chair, table, sofa, bed, firepit and a generic item. Items can be moved, rotated, resized and renamed.
+- Curved walls and room edges: drag the ◆ handle in the middle of an edge. Room area and Zigbee coverage follow the curve.
+- Sloped roofs per room (flat, single slope or gable) with heights and ridge direction, plus skylights. Roofs are a 2D annotation and don't change Zigbee coverage.
+- Dropping a device from the device list onto the plan keeps the list open, so several devices can be placed in a row.
+
 ## 0.1.4
 
 - Fix: long device detail rows (e.g. the children count) wrap instead of getting clipped in the narrow floating drawer.
