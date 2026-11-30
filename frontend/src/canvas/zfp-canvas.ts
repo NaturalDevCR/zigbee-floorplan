@@ -127,6 +127,7 @@ export class ZfpCanvas extends LitElement {
     t: { attribute: false },
     wallMaterial: { attribute: false },
     wallThickness: { attribute: false },
+    wallHeight: { attribute: false },
     itemType: { attribute: false },
     gridSize: { attribute: false },
     snapGrid: { attribute: false },
@@ -156,6 +157,8 @@ export class ZfpCanvas extends LitElement {
   declare t: Translate;
   declare wallMaterial: MaterialId;
   declare wallThickness: number;
+  /** meters for new walls; undefined = full height */
+  declare wallHeight: number | undefined;
   declare itemType: ItemType;
   declare gridSize: number;
   /** "Grilla" toggle: grid points, grid-line crossings and the axis lock */
@@ -205,6 +208,7 @@ export class ZfpCanvas extends LitElement {
     this.t = (k: I18nKey) => k;
     this.wallMaterial = "brick";
     this.wallThickness = 0.15;
+    this.wallHeight = undefined;
     this.itemType = "chair";
     this.gridSize = 0.25;
     this.snapGrid = true;
@@ -561,6 +565,9 @@ export class ZfpCanvas extends LitElement {
       },
       get wallThickness() {
         return self.wallThickness;
+      },
+      get wallHeight() {
+        return self.wallHeight;
       },
       get itemType() {
         return self.itemType;

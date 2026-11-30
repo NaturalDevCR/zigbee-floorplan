@@ -1,6 +1,7 @@
 import { nothing, svg, type SVGTemplateResult } from "lit";
 import {
   add,
+  clampWallHeight,
   controlFromMidpoint,
   curveMidpoint,
   dist,
@@ -81,6 +82,8 @@ export interface ToolHost {
   readonly selection: string[];
   readonly wallMaterial: MaterialId;
   readonly wallThickness: number;
+  /** meters for new walls; undefined = full height */
+  readonly wallHeight?: number;
   readonly itemType: ItemType;
   readonly gridSize: number;
   world(ev: PointerEvent | MouseEvent): Pt;
@@ -577,8 +580,11 @@ export class WallTool implements Tool {
       return;
     }
     if (dist(pt, last) < 1e-6) return;
+    const height = clampWallHeight(host.wallHeight, host.floor.height);
     host.commit((p) =>
-      addWalls(p, host.floor.id, [{ a: last, b: pt, thickness: host.wallThickness, material: host.wallMaterial }]).project,
+      addWalls(p, host.floor.id, [
+        { a: last, b: pt, thickness: host.wallThickness, material: host.wallMaterial, ...(height !== undefined ? { height } : {}) },
+      ]).project,
     );
     const closed = this.chain.length >= 2 && dist(pt, this.chain[0]) < 1e-6;
     if (closed) this.chain = [];

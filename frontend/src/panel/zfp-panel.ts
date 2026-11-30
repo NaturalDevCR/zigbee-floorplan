@@ -6,7 +6,7 @@ import { DEVICE_PREFIX, type ToolId } from "../canvas/tools";
 import { prepareImage } from "../data/api";
 import { FloorplanController, type Notice } from "../data/controller";
 import type { HomeAssistant } from "../data/hass";
-import { dist } from "../geometry";
+import { clampWallHeight, dist } from "../geometry";
 import { relativeTime, translator, type I18nKey, type Translate } from "../i18n";
 import { ITEM_CATALOG, ITEM_TYPES } from "../items";
 import { WALL_MATERIALS, materialDb } from "../materials";
@@ -106,6 +106,8 @@ interface Prefs {
   linkMode: "tree" | "all";
   wallMaterial: MaterialId;
   wallThickness: number;
+  /** null = full height */
+  wallHeight: number | null;
   gridSize: number;
   snapGrid?: boolean;
   snapObjects?: boolean;
@@ -150,6 +152,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     _buildingMenu: { state: true },
     _wallMaterial: { state: true },
     _wallThickness: { state: true },
+    _wallHeight: { state: true },
     _itemType: { state: true },
     _gridSize: { state: true },
     _snapGrid: { state: true },
@@ -181,6 +184,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
   declare _buildingMenu: boolean;
   declare _wallMaterial: MaterialId;
   declare _wallThickness: number;
+  declare _wallHeight: number | undefined;
   declare _itemType: ItemType;
   declare _gridSize: number;
   declare _snapGrid: boolean;
@@ -219,6 +223,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._imageUrls = {};
     this._wallMaterial = prefs.wallMaterial ?? "brick";
     this._wallThickness = prefs.wallThickness ?? 0.15;
+    this._wallHeight = clampWallHeight(prefs.wallHeight, Infinity);
     this._itemType = "chair";
     this._gridSize = prefs.gridSize ?? 0.25;
     const snap = readSnapPrefs(prefs);
@@ -407,6 +412,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       linkMode: this._linkMode,
       wallMaterial: this._wallMaterial,
       wallThickness: this._wallThickness,
+      wallHeight: this._wallHeight ?? null,
       gridSize: this._gridSize,
       snapGrid: this._snapGrid,
       snapObjects: this._snapObjects,
@@ -955,6 +961,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       .t=${this.t}
       .wallMaterial=${this._wallMaterial}
       .wallThickness=${this._wallThickness}
+      .wallHeight=${this._wallHeight}
       .itemType=${this._itemType}
       .gridSize=${this._gridSize}
       .snapGrid=${this._snapGrid}
@@ -1073,7 +1080,18 @@ export class ZigbeeFloorplanPanel extends LitElement {
               this.persistPrefs();
             }}>
               ${[0.08, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4].map((v) => html`<option value=${v} ?selected=${v === this._wallThickness}>${v * 100} cm</option>`)}
-            </select>`
+            </select>
+            <input class="tool-num" type="number" min="0.1" max="20" step="0.1"
+              title=${t("inspector.wall_height")} aria-label=${t("inspector.wall_height")}
+              placeholder=${t("inspector.wall_full")}
+              .value=${this._wallHeight === undefined ? "" : String(this._wallHeight)}
+              @change=${(e: Event) => {
+                const input = e.target as HTMLInputElement;
+                const raw = input.value.trim();
+                this._wallHeight = raw === "" ? undefined : clampWallHeight(parseFloat(raw), Infinity);
+                input.value = this._wallHeight === undefined ? "" : String(this._wallHeight);
+                this.persistPrefs();
+              }} />`
         : nothing}
       ${this._tool === "item"
         ? html`<div class="item-palette">
@@ -1664,6 +1682,17 @@ export class ZigbeeFloorplanPanel extends LitElement {
         width: auto;
         font-size: 13px;
         padding: 0 8px;
+      }
+      .tool-options input.tool-num {
+        height: 28px;
+        width: 84px;
+        box-sizing: border-box;
+        border-radius: 14px;
+        border: none;
+        background: var(--zfp-surface-2);
+        color: inherit;
+        font-size: 13px;
+        padding: 0 10px;
       }
       .snap-toggle {
         height: 28px;
