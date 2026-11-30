@@ -86,6 +86,8 @@ export interface ToolHost {
   world(ev: PointerEvent | MouseEvent): Pt;
   toScreen(p: Pt): Pt;
   snap(raw: Pt, opts?: SnapOptions): SnapResult;
+  /** `pt` rounded to the grid; unchanged when `free` (Shift) or the "Grilla" toggle is off */
+  snapGrid(pt: Pt, free: boolean): Pt;
   hitTest(ev: PointerEvent | MouseEvent): Hit | null;
   commit(fn: (p: Project) => Project): void;
   select(ids: string[]): void;
@@ -331,7 +333,10 @@ export class SelectTool implements Tool {
       }
       const geom = ids.filter((i) => !i.startsWith(DEVICE_PREFIX));
       if (geom.length) {
-        this.drag = { kind: "move", ids: geom, start: world, startScreen: screen, moved: false, anchor: host.snap(world, { gridOnly: true }).pt };
+        // a lone item drags by its center so the center lands on the grid; anything else moves in grid steps
+        const lone = geom.length === 1 ? host.floor.items?.find((it) => it.id === geom[0]) : undefined;
+        const anchor = lone ? { x: lone.x, y: lone.y } : host.snapGrid(world, false);
+        this.drag = { kind: "move", ids: geom, start: world, startScreen: screen, moved: false, anchor };
       }
       return;
     }
@@ -354,16 +359,14 @@ export class SelectTool implements Tool {
     if (!d.moved && !this.moved(ev, d.startScreen)) return;
     d.moved = true;
     if (d.kind === "move") {
-      const target = host.snap(sub(world, sub(d.start, d.anchor)), { free: ev.shiftKey, gridOnly: true }).pt;
+      const target = host.snapGrid(sub(world, sub(d.start, d.anchor)), ev.shiftKey);
       const delta = sub(target, d.anchor);
       host.setPreview(moveItems(host.project, host.floor.id, d.ids, delta));
     } else if (d.kind === "vertex") {
       this.snap = host.snap(world, { exclude: [d.start], free: ev.shiftKey });
       host.setPreview(moveVertex(host.project, host.floor.id, d.ref, this.snap.pt));
     } else if (d.kind === "device") {
-      const raw = sub(world, d.offset);
-      const pt = ev.shiftKey ? raw : { x: Math.round(raw.x * 20) / 20, y: Math.round(raw.y * 20) / 20 };
-      host.setPreview(updatePlacement(host.project, d.ieee, pt));
+      host.setPreview(updatePlacement(host.project, d.ieee, host.snapGrid(sub(world, d.offset), ev.shiftKey)));
     } else if (d.kind === "label") {
       const room = host.floor.rooms.find((r) => r.id === d.roomId);
       if (room) host.setPreview(moveRoomLabel(host.project, host.floor.id, d.roomId, labelTarget(add(world, d.offset), roomPolyline(room), host.vp.scale)));
@@ -431,15 +434,14 @@ export class SelectTool implements Tool {
       return;
     }
     if (d.kind === "move") {
-      const target = host.snap(sub(world, sub(d.start, d.anchor)), { free: ev.shiftKey, gridOnly: true }).pt;
+      const target = host.snapGrid(sub(world, sub(d.start, d.anchor)), ev.shiftKey);
       const delta = sub(target, d.anchor);
       if (delta.x || delta.y) host.commit((p) => moveItems(p, host.floor.id, d.ids, delta));
     } else if (d.kind === "vertex") {
       const pt = host.snap(world, { exclude: [d.start], free: ev.shiftKey }).pt;
       host.commit((p) => moveVertex(p, host.floor.id, d.ref, pt));
     } else if (d.kind === "device") {
-      const raw = sub(world, d.offset);
-      const pt = ev.shiftKey ? raw : { x: Math.round(raw.x * 20) / 20, y: Math.round(raw.y * 20) / 20 };
+      const pt = host.snapGrid(sub(world, d.offset), ev.shiftKey);
       host.commit((p) => updatePlacement(p, d.ieee, pt));
     }
   }
@@ -860,7 +862,7 @@ export class ItemTool implements Tool {
 
   down(ev: PointerEvent, host: ToolHost): void {
     if (ev.button !== 0) return;
-    const pt = host.snap(host.world(ev), { gridOnly: true, free: ev.shiftKey }).pt;
+    const pt = host.snapGrid(host.world(ev), ev.shiftKey);
     const type = host.itemType;
     let id = "";
     host.commit((p) => {
@@ -872,7 +874,7 @@ export class ItemTool implements Tool {
   }
 
   move(ev: PointerEvent, host: ToolHost): void {
-    this.hover = host.snap(host.world(ev), { gridOnly: true, free: ev.shiftKey }).pt;
+    this.hover = host.snapGrid(host.world(ev), ev.shiftKey);
     host.redraw();
   }
 
@@ -1265,13 +1267,13 @@ export function createTool(id: ToolId): Tool {
   }
 }
 
-/** Place a device at a world point (used by drag-and-drop and place mode). */
+/** Place a device at a world point (used by drag-and-drop and place mode). Callers snap `pt` first. */
 export function placeAt(p: Project, ieee: string, floorId: string, pt: Pt): Project {
   const existing = p.placements[ieee];
   return placeDevice(p, ieee, {
     floorId,
-    x: Math.round(pt.x * 20) / 20,
-    y: Math.round(pt.y * 20) / 20,
+    x: pt.x,
+    y: pt.y,
     height: existing?.height ?? 1,
     ...(existing?.txPower !== undefined ? { txPower: existing.txPower } : {}),
   });

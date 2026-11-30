@@ -34,7 +34,7 @@ import {
 import { getTopology, isRoute } from "../topology";
 import { mdiBatteryAlertVariantOutline, mdiHelpCircleOutline, mdiPlus } from "../ui/icons";
 import { tokens } from "../ui/styles";
-import { snapContextFor, snapPoint, type SnapOptions, type SnapResult } from "./snapping";
+import { gridPoint, snapContextFor, snapPoint, type SnapOptions, type SnapResult } from "./snapping";
 import {
   createTool,
   curveEdge,
@@ -571,6 +571,7 @@ export class ZfpCanvas extends LitElement {
       world: (ev) => this.eventWorld(ev),
       toScreen: (p) => toScreen(this._vp, p),
       snap: (raw, opts) => this.snap(raw, opts),
+      snapGrid: (pt, free) => this.gridSnap(pt, free),
       hitTest: (ev) => this.hitTest(ev),
       commit: (fn) => this.emit("zfp-commit", { fn }),
       select: (ids) => {
@@ -612,6 +613,11 @@ export class ZfpCanvas extends LitElement {
         opts,
       ),
     );
+  }
+
+  /** Grid point for a device / furniture center; free with Shift or when "Grilla" is off. */
+  private gridSnap(pt: Pt, free: boolean): Pt {
+    return free || !this.snapGrid ? pt : gridPoint(pt, this.gridSize);
   }
 
   private hitTest(ev: { clientX: number; clientY: number }, includeGeometry = this.editable): Hit | null {
@@ -736,10 +742,11 @@ export class ZfpCanvas extends LitElement {
     return fp ? (layers.find((l) => l.building.id === fp.building.id) ?? null) : null;
   }
 
-  private placeAtView(ieee: string, pt: Pt): boolean {
+  private placeAtView(ieee: string, pt: Pt, free: boolean): boolean {
     const layer = this.layerAt(pt);
     if (!layer) return false;
-    const local = { x: pt.x - layer.dx, y: pt.y - layer.dy };
+    // snap in the floor's own coordinates so the center lands on that floor's grid
+    const local = this.gridSnap({ x: pt.x - layer.dx, y: pt.y - layer.dy }, free);
     this.emit("zfp-commit", { fn: (p: Project) => placeAt(p, ieee, layer.floor.id, local) });
     return true;
   }
@@ -761,7 +768,7 @@ export class ZfpCanvas extends LitElement {
 
     if (this.placing && ev.button === 0) {
       const ieee = this.placing;
-      if (this.placeAtView(ieee, this.eventWorld(ev))) {
+      if (this.placeAtView(ieee, this.eventWorld(ev), ev.shiftKey)) {
         this.emit("zfp-placed", { ieee });
         this._ghost = null;
       }
@@ -974,7 +981,7 @@ export class ZfpCanvas extends LitElement {
     this._ghost = null;
     if (!ieee || !this.editable) return;
     ev.preventDefault();
-    if (!this.placeAtView(ieee, this.eventWorld(ev))) return;
+    if (!this.placeAtView(ieee, this.eventWorld(ev), ev.shiftKey)) return;
     this.emit("zfp-placed", { ieee });
   };
 

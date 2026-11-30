@@ -28,6 +28,7 @@ function fakeHost(project: Project, floorId: string, hit: Hit | null = null) {
     world: (ev) => p(ev.clientX / SCALE, ev.clientY / SCALE),
     toScreen: (pt) => p(pt.x * SCALE, pt.y * SCALE),
     snap: (raw) => ({ pt: raw, kind: "grid" }),
+    snapGrid: (pt) => pt,
     hitTest: () => hit,
     commit: (fn) => {
       const next = fn(state.project);
