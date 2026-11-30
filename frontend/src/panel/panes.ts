@@ -49,6 +49,7 @@ export interface PaneContext {
   editRoom(id: string, patch: Partial<Room>): void;
   editPlacement(ieee: string, patch: Partial<Placement>): void;
   editFloor(patch: Partial<Floor>): void;
+  setGhostFloor(floorId: string | undefined): void;
   editSettings(patch: Partial<RfSettings>): void;
   setSearch(v: string): void;
   openDevice(ieee: string): void;
@@ -466,6 +467,23 @@ export function renderFloorPane(ctx: PaneContext): TemplateResult {
               : nothing}`
         : html`<p class="hint">${t("floor.no_background")}</p>
             ${ctx.canEdit ? html`<button class="btn" @click=${ctx.uploadImage}>${icon(mdiCloudUploadOutline, 18)} ${t("action.upload_image")}</button>` : nothing}`}
+    </section>
+
+    <section>
+      <div class="section-title">${t("floor.ghost")}</div>
+      <label class="field"><span>${t("floor.ghost_hint")}</span>
+        <select ?disabled=${disabled}
+          @change=${(e: Event) => ctx.setGhostFloor((e.target as HTMLSelectElement).value || undefined)}>
+          <option value="" ?selected=${!floor.ghostFloorId}>${t("floor.ghost_none")}</option>
+          ${project.buildings.map((b) => {
+            const choices = project.floors.filter((f) => f.id !== floor.id && f.buildingId === b.id);
+            if (!choices.length) return nothing;
+            return html`<optgroup label=${b.name}>
+              ${choices.map((f) => html`<option value=${f.id} ?selected=${floor.ghostFloorId === f.id}>${f.name} (${f.level})</option>`)}
+            </optgroup>`;
+          })}
+        </select>
+      </label>
     </section>
 
     ${ctx.canEdit

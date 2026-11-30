@@ -21,6 +21,7 @@ import {
   siteLevels,
   updateBuilding,
   setBackground,
+  setGhostFloor,
   unplaceDevice,
   updateFloor,
   updatePlacement,
@@ -1007,6 +1008,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       ${toggle("labels", "layers.labels")}
       ${toggle("suggestions", "layers.suggestions")}
       ${toggle("background", "layers.background")}
+      ${toggle("ghost", "layers.ghost_floor")}
       <div class="segmented full">
         <button class=${this._linkMode === "tree" ? "active" : ""} @click=${() => {
           this._linkMode = "tree";
@@ -1090,6 +1092,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       editRoom: (id, patch) => this.edit((p) => updateRoom(p, fid, id, patch)),
       editPlacement: (ieee, patch) => this.edit((p) => updatePlacement(p, ieee, patch)),
       editFloor: (patch) => this.edit((p) => updateFloor(p, fid, patch)),
+      setGhostFloor: (ghostFloorId) => this.edit((p) => setGhostFloor(p, fid, ghostFloorId)),
       editSettings: (patch) => this.edit((p) => updateSettings(p, patch)),
       setSearch: (v) => (this._search = v),
       openDevice: (ieee) => this.openDevice(ieee),

@@ -37,9 +37,10 @@ export interface Layers {
   labels: boolean;
   background: boolean;
   suggestions: boolean;
+  ghost: boolean;
 }
 
-export const DEFAULT_LAYERS: Layers = { heatmap: true, links: true, labels: true, background: true, suggestions: true };
+export const DEFAULT_LAYERS: Layers = { heatmap: true, links: true, labels: true, background: true, suggestions: true, ghost: true };
 
 export const DEVICE_DRAG_TYPE = "application/x-zigbee-floorplan-device";
 
@@ -190,6 +191,19 @@ export class ZfpCanvas extends LitElement {
       if (f) out.push({ floor: f, building: b, dx: b.x, dy: b.y });
     }
     return out;
+  }
+
+  /** The floor shown as a dim alignment reference on the current (non-site) view, with its offset into view coordinates. */
+  private ghostLayer(): { floor: Floor; dx: number; dy: number } | null {
+    if (this.site) return null;
+    const f = this.floor;
+    const p = this.shown;
+    if (!f?.ghostFloorId || !p) return null;
+    const ghost = p.floors.find((x) => x.id === f.ghostFloorId);
+    if (!ghost || ghost.id === f.id) return null;
+    const hereB = p.buildings.find((b) => b.id === f.buildingId);
+    const ghostB = p.buildings.find((b) => b.id === ghost.buildingId);
+    return { floor: ghost, dx: (ghostB?.x ?? 0) - (hereB?.x ?? 0), dy: (ghostB?.y ?? 0) - (hereB?.y ?? 0) };
   }
 
   /** Translation from site coordinates (RF results) into view coordinates. */
@@ -917,6 +931,7 @@ export class ZfpCanvas extends LitElement {
                   (l) => l.floor.id,
                   (l) => svg`<g transform="translate(${l.dx} ${l.dy})">
                     ${this.renderBackground(l.floor)}
+                    ${this.renderGhostFloor()}
                     ${this.renderRooms(l.floor)}
                     ${this.renderWalls(l.floor)}
                   </g>`,
@@ -968,6 +983,17 @@ export class ZfpCanvas extends LitElement {
       (r) => svg`<polygon class="room ${this.selection.includes(r.id) ? "selected" : ""}"
         points=${r.points.map((p) => `${p.x},${p.y}`).join(" ")}></polygon>`,
     );
+  }
+
+  private renderGhostFloor() {
+    const g = this.layers.ghost ? this.ghostLayer() : null;
+    if (!g) return nothing;
+    return svg`<g class="ghost-floor" transform="translate(${g.dx} ${g.dy})">
+      ${repeat(g.floor.rooms, (r) => r.id, (r) => svg`<polygon class="ghost-room"
+        points=${r.points.map((p) => `${p.x},${p.y}`).join(" ")}></polygon>`)}
+      ${repeat(g.floor.walls, (w) => w.id, (w) => svg`<line class="ghost-wall"
+        x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}></line>`)}
+    </g>`;
   }
 
   private renderWalls(f: Floor) {
@@ -1302,6 +1328,23 @@ export class ZfpCanvas extends LitElement {
         fill: var(--zfp-accent-soft);
         stroke: var(--zfp-accent);
         stroke-dasharray: none;
+      }
+      .ghost-floor {
+        pointer-events: none;
+      }
+      .ghost-room,
+      .ghost-wall {
+        fill: none;
+        stroke: var(--zfp-text);
+        stroke-opacity: 0.35;
+        stroke-dasharray: 5 4;
+        vector-effect: non-scaling-stroke;
+      }
+      .ghost-room {
+        stroke-width: 1px;
+      }
+      .ghost-wall {
+        stroke-width: 2px;
       }
       .wall {
         stroke-linecap: square;
