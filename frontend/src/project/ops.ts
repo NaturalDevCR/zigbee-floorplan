@@ -6,6 +6,7 @@ import type {
   Floor,
   FloorBackground,
   MaterialId,
+  Opening,
   Placement,
   Project,
   Pt,
@@ -17,6 +18,20 @@ import type {
 export const DEFAULT_FLOOR_HEIGHT = 2.7;
 export const DEFAULT_WALL_THICKNESS = 0.15;
 const SAME_POINT = 1e-6;
+const DEFAULT_DOOR_WIDTH = 0.9;
+
+/** True when an opening of `width` at `offset` (both in the wall's 0..1 parametrization,
+ * `width` converted via `wallLength`) would overlap any opening already in `existing`. */
+function overlapsOpening(offset: number, width: number, wallLength: number, existing: Opening[]): boolean {
+  if (wallLength <= 0) return true;
+  const halfT = width / 2 / wallLength;
+  const lo = offset - halfT;
+  const hi = offset + halfT;
+  return existing.some((o) => {
+    const oHalfT = o.width / 2 / wallLength;
+    return lo < o.offset + oHalfT && hi > o.offset - oHalfT;
+  });
+}
 
 /** Random 12-hex id. Works outside secure contexts (plain-http HA). */
 export function newId(): string {
@@ -182,7 +197,11 @@ export function duplicateFloor(p: Project, floorId: string): { project: Project;
     name: `${src.name} (2)`,
     level: top.level + 1,
     elevation: round(top.elevation + top.height),
-    walls: src.walls.map((w) => ({ ...w, id: newId() })),
+    walls: src.walls.map((w) => ({
+      ...w,
+      id: newId(),
+      ...(w.openings ? { openings: w.openings.map((o) => ({ ...o, id: newId() })) } : {}),
+    })),
     rooms: src.rooms.map((r) => ({ ...r, id: newId(), points: r.points.map((pt) => ({ ...pt })) })),
   };
   return { project: { ...p, floors: sortFloors([...p.floors, copy]) }, floorId: copy.id };
@@ -238,6 +257,61 @@ export function updateWalls(
   return mapFloor(p, floorId, (f) => ({
     ...f,
     walls: f.walls.map((w) => (set.has(w.id) ? { ...w, ...patch } : w)),
+  }));
+}
+
+export function addOpening(
+  p: Project,
+  floorId: string,
+  wallId: string,
+  offset: number,
+  patch: Partial<Omit<Opening, "id" | "offset">> = {},
+): { project: Project; id: string | null } {
+  const floor = getFloor(p, floorId);
+  const wall = floor?.walls.find((w) => w.id === wallId);
+  if (!wall) return { project: p, id: null };
+  const width = patch.width ?? DEFAULT_DOOR_WIDTH;
+  const length = dist(wall.a, wall.b);
+  if (width + 0.1 > length) return { project: p, id: null };
+  const existing = wall.openings ?? [];
+  if (overlapsOpening(offset, width, length, existing)) return { project: p, id: null };
+  const opening: Opening = {
+    id: newId(),
+    offset,
+    width,
+    material: patch.material ?? "wood",
+    swing: patch.swing ?? "right",
+  };
+  const project = mapFloor(p, floorId, (f) => ({
+    ...f,
+    walls: f.walls.map((w) => (w.id === wallId ? { ...w, openings: [...existing, opening] } : w)),
+  }));
+  return { project, id: opening.id };
+}
+
+export function updateOpening(
+  p: Project,
+  floorId: string,
+  wallId: string,
+  openingId: string,
+  patch: Partial<Omit<Opening, "id">>,
+): Project {
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    walls: f.walls.map((w) =>
+      w.id === wallId
+        ? { ...w, openings: (w.openings ?? []).map((o) => (o.id === openingId ? { ...o, ...patch } : o)) }
+        : w,
+    ),
+  }));
+}
+
+export function removeOpening(p: Project, floorId: string, wallId: string, openingId: string): Project {
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    walls: f.walls.map((w) =>
+      w.id === wallId ? { ...w, openings: (w.openings ?? []).filter((o) => o.id !== openingId) } : w,
+    ),
   }));
 }
 
@@ -372,16 +446,38 @@ const str = (v: unknown, fallback: string) => (typeof v === "string" && v ? v : 
 const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
+function normOpening(raw: unknown): Opening | null {
+  const o = obj(raw);
+  const offset = num(o.offset, NaN);
+  const width = num(o.width, NaN);
+  if (!Number.isFinite(offset) || offset < 0 || offset > 1) return null;
+  if (!Number.isFinite(width) || width <= 0) return null;
+  const swing = o.swing === "left" || o.swing === "right" || o.swing === "none" ? o.swing : "right";
+  return { id: str(o.id, newId()), offset, width, material: isMaterialId(o.material) ? o.material : "wood", swing };
+}
+
 function normWall(raw: unknown): Wall | null {
   const w = obj(raw);
   if (!isPt(w.a) || !isPt(w.b) || dist(w.a, w.b) <= SAME_POINT) return null;
-  return {
+  const wall: Wall = {
     id: str(w.id, newId()),
     a: { x: w.a.x, y: w.a.y },
     b: { x: w.b.x, y: w.b.y },
     thickness: Math.max(0.02, num(w.thickness, DEFAULT_WALL_THICKNESS)),
     material: isMaterialId(w.material) ? w.material : "drywall",
   };
+  const length = dist(wall.a, wall.b);
+  const openings: Opening[] = [];
+  if (Array.isArray(w.openings)) {
+    for (const item of w.openings) {
+      const parsed = normOpening(item);
+      if (!parsed) continue;
+      if (overlapsOpening(parsed.offset, parsed.width, length, openings)) continue;
+      openings.push(parsed);
+    }
+  }
+  if (openings.length) wall.openings = openings;
+  return wall;
 }
 
 function normRoom(raw: unknown): Room | null {

@@ -3,6 +3,7 @@ import { History } from "../src/project/history";
 import {
   addBuilding,
   addFloor,
+  addOpening,
   buildingExtent,
   DEFAULT_BUILDING_ID,
   floorsOf,
@@ -19,11 +20,13 @@ import {
   placeDevice,
   removeFloor,
   removeItems,
+  removeOpening,
   setBackground,
   setBackgroundCrop,
   setGhostFloor,
   unplaceDevice,
   updateFloor,
+  updateOpening,
   updateWalls,
 } from "../src/project/ops";
 import type { Project } from "../src/types";
@@ -478,5 +481,109 @@ describe("ghost floor overlay", () => {
     const withGhost = setGhostFloor(second.project, floorId, second.floorId);
     const removed = removeFloor(withGhost, second.floorId);
     expect(removed.floors.find((f) => f.id === floorId)?.ghostFloorId).toBeUndefined();
+  });
+});
+
+describe("door openings", () => {
+  function withWall() {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [
+      { a: p(0, 0), b: p(5, 0), thickness: 0.15, material: "drywall" },
+    ]);
+    return { project: p1, floorId, wallId: ids[0] };
+  }
+
+  it("adds an opening at the given offset with sane defaults", () => {
+    const { project, floorId, wallId } = withWall();
+    const { project: p1, id } = addOpening(project, floorId, wallId, 0.5);
+    expect(id).not.toBeNull();
+    const wall = p1.floors[0].walls[0];
+    expect(wall.openings).toHaveLength(1);
+    expect(wall.openings![0]).toEqual({ id, offset: 0.5, width: 0.9, material: "wood", swing: "right" });
+  });
+
+  it("rejects an opening that would overlap an existing one", () => {
+    const { project, floorId, wallId } = withWall();
+    const { project: p1 } = addOpening(project, floorId, wallId, 0.5, { width: 1 });
+    const { project: p2, id } = addOpening(p1, floorId, wallId, 0.55, { width: 1 });
+    expect(id).toBeNull();
+    expect(p2).toBe(p1);
+  });
+
+  it("rejects an opening on a wall shorter than the opening width", () => {
+    const { project, floorId } = withFloor();
+    const { project: withShort, ids } = addWalls(project, floorId, [
+      { a: p(0, 0), b: p(0.5, 0), thickness: 0.1, material: "drywall" },
+    ]);
+    const { project: p1, id } = addOpening(withShort, floorId, ids[0], 0.5);
+    expect(id).toBeNull();
+    expect(p1).toBe(withShort);
+  });
+
+  it("updates an opening's material/width/swing", () => {
+    const { project, floorId, wallId } = withWall();
+    const { project: p1, id } = addOpening(project, floorId, wallId, 0.5);
+    const p2 = updateOpening(p1, floorId, wallId, id!, { material: "glass", swing: "left" });
+    expect(p2.floors[0].walls[0].openings![0]).toMatchObject({ material: "glass", swing: "left" });
+  });
+
+  it("removes an opening", () => {
+    const { project, floorId, wallId } = withWall();
+    const { project: p1, id } = addOpening(project, floorId, wallId, 0.5);
+    const p2 = removeOpening(p1, floorId, wallId, id!);
+    expect(p2.floors[0].walls[0].openings).toEqual([]);
+  });
+
+  it("round-trips openings through normalizeProject", () => {
+    const { project, floorId, wallId } = withWall();
+    const { project: p1, id } = addOpening(project, floorId, wallId, 0.5);
+    const normalized = normalizeProject(JSON.parse(JSON.stringify(p1)));
+    expect(normalized.floors[0].walls[0].openings).toEqual([{ id, offset: 0.5, width: 0.9, material: "wood", swing: "right" }]);
+  });
+
+  it("normalizeProject drops overlapping openings, keeping the first", () => {
+    const { project } = withWall();
+    const raw = JSON.parse(JSON.stringify(project));
+    raw.floors[0].walls[0].openings = [
+      { id: "a", offset: 0.5, width: 1, material: "wood", swing: "right" },
+      { id: "b", offset: 0.55, width: 1, material: "wood", swing: "right" },
+    ];
+    const normalized = normalizeProject(raw);
+    expect(normalized.floors[0].walls[0].openings?.map((o) => o.id)).toEqual(["a"]);
+  });
+
+  it("normalizeProject leaves the openings key absent on walls without doors", () => {
+    const { project } = withWall();
+    const raw = JSON.parse(JSON.stringify(project));
+    const normalized = normalizeProject(raw);
+    expect("openings" in normalized.floors[0].walls[0]).toBe(false);
+    raw.floors[0].walls[0].openings = [];
+    expect("openings" in normalizeProject(raw).floors[0].walls[0]).toBe(false);
+  });
+
+  it("normalizeProject rejects invalid opening fields", () => {
+    const { project } = withWall();
+    const raw = JSON.parse(JSON.stringify(project));
+    raw.floors[0].walls[0].openings = [
+      { id: "neg", offset: -0.1, width: 1, material: "wood", swing: "right" },
+      { id: "big", offset: 1.2, width: 1, material: "wood", swing: "right" },
+      { id: "zero", offset: 0.5, width: 0, material: "wood", swing: "right" },
+      { id: "str", offset: "0.5", width: 1, material: "wood", swing: "right" },
+      { id: "ok", offset: 0.2, width: 1, material: "nope", swing: "sideways" },
+    ];
+    const normalized = normalizeProject(raw);
+    expect(normalized.floors[0].walls[0].openings).toEqual([
+      { id: "ok", offset: 0.2, width: 1, material: "wood", swing: "right" },
+    ]);
+  });
+
+  it("duplicateFloor gives copied openings fresh ids", () => {
+    const { project, floorId, wallId } = withWall();
+    const { project: p1, id } = addOpening(project, floorId, wallId, 0.5);
+    const dup = duplicateFloor(p1, floorId);
+    const copy = dup.project.floors.find((f) => f.id === dup.floorId)!;
+    const opening = copy.walls[0].openings![0];
+    expect(opening.id).not.toBe(id);
+    expect(opening).toMatchObject({ offset: 0.5, width: 0.9, material: "wood", swing: "right" });
   });
 });

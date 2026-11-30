@@ -22,6 +22,17 @@ export interface Wall {
   b: Pt;
   thickness: number;
   material: MaterialId;
+  openings?: Opening[];
+}
+
+export interface Opening {
+  id: string;
+  /** 0..1 fraction of the wall's length, from a to b */
+  offset: number;
+  /** meters */
+  width: number;
+  material: MaterialId;
+  swing: "left" | "right" | "none";
 }
 
 export interface Room {
