@@ -208,6 +208,7 @@ const en = {
   "banner.scan_hint": "Scan the network to draw real mesh links.",
   "banner.unlinked": "{n} devices have no link data — scan the network to map how they connect.",
   "banner.unlinked_one": "1 device has no link data — scan the network to map how it connects.",
+  "banner.dismiss": "Hide for this session",
 
   "scan.never": "Never scanned",
   "scan.last": "Scanned {time}",
@@ -495,6 +496,7 @@ const es: Partial<Record<I18nKey, string>> = {
   "banner.scan_hint": "Escanea la red para dibujar los enlaces reales.",
   "banner.unlinked": "{n} dispositivos no tienen datos de enlace — escanea la red para mapear cómo se conectan.",
   "banner.unlinked_one": "1 dispositivo no tiene datos de enlace — escanea la red para mapear cómo se conecta.",
+  "banner.dismiss": "Ocultar durante esta sesión",
   "scan.never": "Nunca escaneada",
   "scan.last": "Escaneada {time}",
   "scan.failed": "Falló el último escaneo",
