@@ -36,8 +36,11 @@ import { tokens } from "../ui/styles";
 import { snapPoint, type SnapResult } from "./snapping";
 import {
   createTool,
+  curveEdge,
+  curveHandlePos,
   DEVICE_PREFIX,
   placeAt,
+  type CurveRef,
   type Hit,
   type Tool,
   type ToolHost,
@@ -635,6 +638,10 @@ export class ZfpCanvas extends LitElement {
       const i = room.points.findIndex((p) => dist(toScreen(this._vp, p), s) <= handleTol);
       if (i >= 0) return { kind: "vertex", ref: { kind: "room", id: room.id, index: i }, pt: room.points[i] };
     }
+    for (const ref of this.selectedCurveRefs(f)) {
+      const e = curveEdge(f, ref);
+      if (e && dist(toScreen(this._vp, curveHandlePos(e)), s) <= handleTol) return { kind: "curve", ref };
+    }
     for (const it of f.items ?? []) {
       if (!this.selection.includes(it.id)) continue;
       if (dist(toScreen(this._vp, itemRotateHandle(it, this._vp.scale)), s) <= handleTol) return { kind: "rotate", id: it.id };
@@ -1154,6 +1161,14 @@ export class ZfpCanvas extends LitElement {
     return this.editable && this.tool === "select" && !this.site && !this.placing;
   }
 
+  /** Edges of the selected walls/rooms that get a ◆ curve handle; walls with doors can't be curved. */
+  private selectedCurveRefs(f: Floor): CurveRef[] {
+    return [
+      ...f.walls.filter((wl) => this.selection.includes(wl.id) && !wl.openings?.length).map((wl): CurveRef => ({ kind: "wall", id: wl.id })),
+      ...f.rooms.filter((r) => this.selection.includes(r.id)).flatMap((r) => r.points.map((_, edge): CurveRef => ({ kind: "room", id: r.id, edge }))),
+    ];
+  }
+
   private renderSelectionHandles(f: Floor) {
     if (!this.editable || this.tool !== "select") return nothing;
     const pts: Pt[] = [];
@@ -1177,7 +1192,13 @@ export class ZfpCanvas extends LitElement {
         return svg`<line class="rotate-stem" x1=${edge.x} y1=${edge.y} x2=${top.x} y2=${top.y}></line>
           <circle class="handle rotate" cx=${top.x} cy=${top.y} r="6"></circle>`;
       });
-    return svg`${doors}${vertexHandles}${grips}`;
+    const diamonds = this.selectedCurveRefs(f).map((ref) => {
+      const e = curveEdge(f, ref);
+      if (!e) return nothing;
+      const c = toScreen(this._vp, curveHandlePos(e));
+      return svg`<path class="handle curve" d=${`M${c.x} ${c.y - 6}L${c.x + 6} ${c.y}L${c.x} ${c.y + 6}L${c.x - 6} ${c.y}Z`}></path>`;
+    });
+    return svg`${doors}${diamonds}${vertexHandles}${grips}`;
   }
 
   private renderLinks(devices: Map<string, ZDevice>) {
@@ -1575,6 +1596,9 @@ export class ZfpCanvas extends LitElement {
         stroke: var(--zfp-accent);
         stroke-width: 2px;
         cursor: move;
+      }
+      .handle.curve {
+        opacity: 0.85;
       }
       .handle.rotate {
         cursor: grab;

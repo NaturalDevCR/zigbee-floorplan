@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { applyCurveHandle } from "../src/canvas/tools";
 import { History } from "../src/project/history";
 import {
   addBuilding,
@@ -793,5 +794,18 @@ describe("curves", () => {
     const out = normalizeProject(raw).floors[0].walls[0];
     expect(out.openings).toHaveLength(1);
     expect(out.curve).toBeUndefined();
+  });
+});
+
+describe("curve handle", () => {
+  it("bows when dragged away and straightens when dropped near the chord", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" }]);
+    const e = { a: p(0, 0), b: p(4, 0) };
+    const ref = { kind: "wall" as const, id: ids[0] };
+    const bowed = applyCurveHandle(p1, floorId, ref, e, p(2, 1), 0.2);
+    expect(bowed.floors[0].walls[0].curve).toEqual(p(2, 2));
+    const straight = applyCurveHandle(bowed, floorId, ref, e, p(2, 0.1), 0.2);
+    expect(straight.floors[0].walls[0].curve).toBeUndefined();
   });
 });

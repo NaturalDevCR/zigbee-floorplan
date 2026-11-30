@@ -1,5 +1,19 @@
 import { nothing, svg, type SVGTemplateResult } from "lit";
-import { add, dist, lerp, pointInPolygon, polygonArea, polygonCentroid, projectOnSegment, roomLabelAnchor, roomPolyline, sub } from "../geometry";
+import {
+  add,
+  controlFromMidpoint,
+  curveMidpoint,
+  dist,
+  distToSegment,
+  lerp,
+  pointInPolygon,
+  polygonArea,
+  polygonCentroid,
+  projectOnSegment,
+  roomLabelAnchor,
+  roomPolyline,
+  sub,
+} from "../geometry";
 import { ITEM_CATALOG, itemCorners } from "../items";
 import {
   addItem,
@@ -13,6 +27,8 @@ import {
   placeDevice,
   removeItems,
   setBackgroundCrop,
+  setRoomEdgeCurve,
+  setWallCurve,
   unplaceDevice,
   updateItem,
   updateOpening,
@@ -25,9 +41,12 @@ import type { Viewport } from "./viewport";
 
 export type ToolId = "select" | "wall" | "room" | "calibrate" | "measure" | "pan" | "image" | "crop" | "door" | "item";
 
+export type CurveRef = { kind: "wall"; id: string } | { kind: "room"; id: string; edge: number };
+
 export type Hit =
   | { kind: "device"; ieee: string }
   | { kind: "vertex"; ref: VertexRef; pt: Pt }
+  | { kind: "curve"; ref: CurveRef }
   | { kind: "wall"; id: string }
   | { kind: "opening"; wallId: string; openingId: string }
   | { kind: "room"; id: string }
@@ -164,6 +183,30 @@ function rotationToward(item: Item, world: Pt, free: boolean): number {
   return ((snapped % 360) + 360) % 360;
 }
 
+/** Endpoints and current control point of the edge a curve handle belongs to. */
+export function curveEdge(floor: Floor, ref: CurveRef): { a: Pt; b: Pt; control: Pt | null } | null {
+  if (ref.kind === "wall") {
+    const w = floor.walls.find((x) => x.id === ref.id);
+    return w ? { a: w.a, b: w.b, control: w.curve ?? null } : null;
+  }
+  const r = floor.rooms.find((x) => x.id === ref.id);
+  if (!r) return null;
+  return { a: r.points[ref.edge], b: r.points[(ref.edge + 1) % r.points.length], control: r.curves?.[ref.edge] ?? null };
+}
+
+/** Where a curve handle is drawn: on the curve at t=½, or the chord midpoint when straight. */
+export function curveHandlePos(e: { a: Pt; b: Pt; control: Pt | null }): Pt {
+  return e.control ? curveMidpoint(e.a, e.b, e.control) : lerp(e.a, e.b, 0.5);
+}
+
+/** Apply a dragged handle position: straighten when dropped within `tol` of the chord. */
+export function applyCurveHandle(p: Project, floorId: string, ref: CurveRef, e: { a: Pt; b: Pt }, at: Pt, tol: number): Project {
+  const control = distToSegment(at, e.a, e.b) <= tol ? undefined : controlFromMidpoint(e.a, e.b, at);
+  return ref.kind === "wall"
+    ? setWallCurve(p, floorId, ref.id, control)
+    : setRoomEdgeCurve(p, floorId, ref.id, ref.edge, control);
+}
+
 // ---------- select ----------
 
 type Drag =
@@ -173,6 +216,7 @@ type Drag =
   | { kind: "label"; roomId: string; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "opening"; wallId: string; openingId: string; startScreen: Pt; moved: boolean }
   | { kind: "rotate"; id: string; startScreen: Pt; moved: boolean }
+  | { kind: "curve"; ref: CurveRef; startScreen: Pt; moved: boolean }
   | { kind: "marquee"; start: Pt; startScreen: Pt; current: Pt; additive: boolean };
 
 export class SelectTool implements Tool {
@@ -182,7 +226,7 @@ export class SelectTool implements Tool {
 
   cursor(): string {
     const kind = this.drag?.kind;
-    return kind === "move" || kind === "device" || kind === "opening" || kind === "rotate" ? "grabbing" : "default";
+    return kind === "move" || kind === "device" || kind === "opening" || kind === "rotate" || kind === "curve" ? "grabbing" : "default";
   }
 
   down(ev: PointerEvent, host: ToolHost): void {
@@ -200,6 +244,10 @@ export class SelectTool implements Tool {
     }
     if (hit?.kind === "vertex") {
       this.drag = { kind: "vertex", ref: hit.ref, start: hit.pt, startScreen: screen, moved: false };
+      return;
+    }
+    if (hit?.kind === "curve") {
+      this.drag = { kind: "curve", ref: hit.ref, startScreen: screen, moved: false };
       return;
     }
     if (hit?.kind === "rotate") {
@@ -270,6 +318,9 @@ export class SelectTool implements Tool {
     } else if (d.kind === "rotate") {
       const it = host.floor.items?.find((x) => x.id === d.id);
       if (it) host.setPreview(updateItem(host.project, host.floor.id, d.id, { rotation: rotationToward(it, world, ev.shiftKey) }));
+    } else if (d.kind === "curve") {
+      const e = curveEdge(host.floor, d.ref);
+      if (e) host.setPreview(applyCurveHandle(host.project, host.floor.id, d.ref, e, world, 8 / host.vp.scale));
     }
   }
 
@@ -295,6 +346,11 @@ export class SelectTool implements Tool {
     }
     const world = host.world(ev);
     host.setPreview(null);
+    if (d.kind === "curve") {
+      const e = curveEdge(host.floor, d.ref);
+      if (e) host.commit((p) => applyCurveHandle(p, host.floor.id, d.ref, e, world, 8 / host.vp.scale));
+      return;
+    }
     if (d.kind === "rotate") {
       const it = host.floor.items?.find((x) => x.id === d.id);
       if (it) host.commit((p) => updateItem(p, host.floor.id, d.id, { rotation: rotationToward(it, world, ev.shiftKey) }));

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DoorTool, ItemTool, SelectTool, type Hit, type ToolHost } from "../src/canvas/tools";
-import { addBuilding, addFloor, addItem, addOpening, addWalls, createProject, setWallCurve } from "../src/project/ops";
+import { addBuilding, addFloor, addItem, addOpening, addRoom, addWalls, createProject, setWallCurve } from "../src/project/ops";
 import type { Project, Pt } from "../src/types";
 
 const p = (x: number, y: number) => ({ x, y });
@@ -192,5 +192,36 @@ describe("furniture items", () => {
     tool.up(ev(p(3, 2.1)), host);
     expect(state.project.floors[0].items![0].rotation).toBe(90);
     expect(state.preview).toBeNull();
+  });
+});
+
+describe("SelectTool curve handle", () => {
+  it("drags a wall's midpoint handle to bow it, previewing on the way", () => {
+    const { project, floorId, wallId } = withWall();
+    const { host, state } = fakeHost(project, floorId, { kind: "curve", ref: { kind: "wall", id: wallId } });
+    const tool = new SelectTool();
+    tool.down(ev(p(2.5, 0)), host);
+    tool.move(ev(p(2.5, 1)), host);
+    expect(state.preview?.floors[0].walls[0].curve).toEqual(p(2.5, 2));
+    tool.up(ev(p(2.5, 1)), host);
+    expect(state.project.floors[0].walls[0].curve).toEqual(p(2.5, 2));
+    expect(state.preview).toBeNull();
+    expect(state.commits).toBe(1);
+  });
+
+  it("bows a room edge and straightens it when dropped back on the chord", () => {
+    const { project, floorId } = withWall();
+    const { project: p1, id } = addRoom(project, floorId, "R", [p(0, 0), p(2, 0), p(2, 2), p(0, 2)]);
+    const ref = { kind: "room" as const, id, edge: 1 };
+    const { host, state } = fakeHost(p1, floorId, { kind: "curve", ref });
+    const tool = new SelectTool();
+    tool.down(ev(p(2, 1)), host);
+    tool.move(ev(p(3, 1)), host);
+    tool.up(ev(p(3, 1)), host);
+    expect(state.project.floors[0].rooms[0].curves).toEqual([null, p(4, 1), null, null]);
+    tool.down(ev(p(3, 1)), host);
+    tool.move(ev(p(2.05, 1)), host);
+    tool.up(ev(p(2.05, 1)), host);
+    expect(state.project.floors[0].rooms[0].curves).toBeUndefined();
   });
 });
