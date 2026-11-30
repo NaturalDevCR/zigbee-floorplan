@@ -28,6 +28,8 @@ export interface Room {
   id: string;
   name: string;
   points: Pt[];
+  /** world coords; absent = auto-placed near the top-left corner */
+  labelPos?: Pt;
 }
 
 export interface FloorBackground {

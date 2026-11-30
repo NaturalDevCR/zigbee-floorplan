@@ -226,6 +226,20 @@ export function updateRoom(p: Project, floorId: string, id: string, patch: Parti
   }));
 }
 
+export function moveRoomLabel(p: Project, floorId: string, id: string, pos: Pt | undefined): Project {
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    rooms: f.rooms.map((r) => {
+      if (r.id !== id) return r;
+      if (pos === undefined) {
+        const { labelPos: _drop, ...rest } = r;
+        return rest;
+      }
+      return { ...r, labelPos: { ...pos } };
+    }),
+  }));
+}
+
 export function removeItems(p: Project, floorId: string, ids: string[]): Project {
   const set = new Set(ids);
   return mapFloor(p, floorId, (f) => ({
@@ -253,7 +267,15 @@ export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt)
         if (!fa && !fb) return w;
         return { ...w, a: fa ? add(w.a, delta) : w.a, b: fb ? add(w.b, delta) : w.b };
       }),
-      rooms: f.rooms.map((r) => (set.has(r.id) ? { ...r, points: r.points.map((pt) => add(pt, delta)) } : r)),
+      rooms: f.rooms.map((r) =>
+        set.has(r.id)
+          ? {
+              ...r,
+              points: r.points.map((pt) => add(pt, delta)),
+              ...(r.labelPos ? { labelPos: add(r.labelPos, delta) } : {}),
+            }
+          : r,
+      ),
     };
   });
 }
@@ -334,7 +356,9 @@ function normRoom(raw: unknown): Room | null {
   const r = obj(raw);
   const points = Array.isArray(r.points) ? r.points.filter(isPt).map((pt) => ({ x: pt.x, y: pt.y })) : [];
   if (points.length < 3) return null;
-  return { id: str(r.id, newId()), name: str(r.name, ""), points };
+  const room: Room = { id: str(r.id, newId()), name: str(r.name, ""), points };
+  if (isPt(r.labelPos)) room.labelPos = { x: r.labelPos.x, y: r.labelPos.y };
+  return room;
 }
 
 function normBackground(raw: unknown): FloorBackground | undefined {

@@ -13,6 +13,7 @@ import {
   createProject,
   duplicateFloor,
   moveItems,
+  moveRoomLabel,
   newId,
   normalizeProject,
   placeDevice,
@@ -275,5 +276,42 @@ describe("migration naming", () => {
   it("uses the provided default building name", () => {
     const project = normalizeProject({ version: 1, floors: [{ id: "f", name: "x", level: 0 }] }, { defaultBuildingName: "Edificio 1" });
     expect(project.buildings[0].name).toBe("Edificio 1");
+  });
+});
+
+describe("room labels", () => {
+  it("sets and clears labelPos", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "Kitchen", [p(0, 0), p(4, 0), p(4, 3), p(0, 3)]);
+    const p2 = moveRoomLabel(p1, floorId, id, { x: 1, y: 1 });
+    expect(p2.floors[0].rooms[0].labelPos).toEqual({ x: 1, y: 1 });
+    const p3 = moveRoomLabel(p2, floorId, id, undefined);
+    expect(p3.floors[0].rooms[0].labelPos).toBeUndefined();
+  });
+
+  it("round-trips labelPos through normalizeProject", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "Kitchen", [p(0, 0), p(4, 0), p(4, 3), p(0, 3)]);
+    const p2 = moveRoomLabel(p1, floorId, id, { x: 1, y: 1 });
+    const normalized = normalizeProject(JSON.parse(JSON.stringify(p2)));
+    expect(normalized.floors[0].rooms[0].labelPos).toEqual({ x: 1, y: 1 });
+  });
+
+  it("moveItems carries labelPos along with the room", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "Kitchen", [p(0, 0), p(4, 0), p(4, 3), p(0, 3)]);
+    const p2 = moveRoomLabel(p1, floorId, id, { x: 1, y: 1 });
+    const p3 = moveItems(p2, floorId, [id], { x: 2, y: 3 });
+    expect(p3.floors[0].rooms[0].labelPos).toEqual({ x: 3, y: 4 });
+  });
+
+  it("normalizeProject drops a malformed labelPos", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "Kitchen", [p(0, 0), p(4, 0), p(4, 3), p(0, 3)]);
+    const raw = JSON.parse(JSON.stringify(p1));
+    raw.floors[0].rooms[0].labelPos = { x: "oops" };
+    const normalized = normalizeProject(raw);
+    expect(normalized.floors[0].rooms[0].labelPos).toBeUndefined();
+    expect(normalized.floors[0].rooms[0].id).toBe(id);
   });
 });
