@@ -364,7 +364,7 @@ export class ZfpCanvas extends LitElement {
   private contentBox() {
     let box: ReturnType<typeof bboxOf> = null;
     for (const { floor: f, dx, dy } of this.viewLayers()) {
-      const pts = [...f.walls.flatMap((w) => [w.a, w.b]), ...f.rooms.flatMap((r) => r.points)];
+      const pts = [...f.walls.flatMap((w) => [w.a, w.b]), ...f.rooms.flatMap((r) => r.points), ...(f.items ?? []).flatMap(itemCorners)];
       pts.push(...Object.values(this.shown.placements).filter((p) => p.floorId === f.id));
       if (f.background && this.layers.background && f.background.visible) {
         const bg = f.background;
@@ -1077,15 +1077,18 @@ export class ZfpCanvas extends LitElement {
   private renderItems(f: Floor) {
     const items = f.items ?? [];
     if (!items.length) return nothing;
-    const showText = this._vp.scale >= 14;
+    const showText = this.layers.labels && this._vp.scale >= 14;
     return repeat(items, (it) => it.id, (it) => {
       const sel = this.selection.includes(it.id);
       const iconSize = Math.min(it.width, it.depth) * 0.6;
-      return svg`<g class="item ${sel ? "selected" : ""}" transform=${`translate(${it.x} ${it.y}) rotate(${it.rotation})`}>
-        <rect class="item-body" x=${-it.width / 2} y=${-it.depth / 2} width=${it.width} height=${it.depth} rx=${Math.min(it.width, it.depth) * 0.08}></rect>
-        <svg class="item-icon" x=${-iconSize / 2} y=${-iconSize / 2} width=${iconSize} height=${iconSize} viewBox="0 0 24 24">
-          <path d=${ITEM_CATALOG[it.type].icon} fill="currentColor"></path></svg>
-        ${showText && it.name ? svg`<text class="item-name" y=${it.depth / 2 + 12 / this._vp.scale}
+      const maxY = Math.max(...itemCorners(it).map((c) => c.y));
+      return svg`<g class="item ${sel ? "selected" : ""}">
+        <g transform=${`translate(${it.x} ${it.y}) rotate(${it.rotation})`}>
+          <rect class="item-body" x=${-it.width / 2} y=${-it.depth / 2} width=${it.width} height=${it.depth} rx=${Math.min(it.width, it.depth) * 0.08}></rect>
+          <svg class="item-icon" x=${-iconSize / 2} y=${-iconSize / 2} width=${iconSize} height=${iconSize} viewBox="0 0 24 24">
+            <path d=${ITEM_CATALOG[it.type].icon} fill="currentColor"></path></svg>
+        </g>
+        ${showText && it.name ? svg`<text class="item-name" x=${it.x} y=${maxY + 12 / this._vp.scale}
           font-size=${11 / this._vp.scale} text-anchor="middle">${it.name}</text>` : nothing}
       </g>`;
     });

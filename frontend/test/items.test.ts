@@ -4,7 +4,9 @@ import {
   addBuilding,
   addFloor,
   addItem,
+  addRoom,
   createProject,
+  floorExtent,
   moveItems,
   normalizeProject,
   removeItems,
@@ -81,6 +83,20 @@ describe("item ops", () => {
     const { project } = withFloor();
     const normalized = normalizeProject(JSON.parse(JSON.stringify(project)));
     expect(normalized.floors[0].items).toBeUndefined();
+  });
+});
+
+describe("floorExtent", () => {
+  it("includes furniture, rotated corners and all", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1 } = addRoom(project, floorId, "Room", [p(0, 0), p(4, 0), p(4, 4), p(0, 4)]);
+    const { project: p2, id } = addItem(p1, floorId, "sofa", p(6, 2), "Sofa");
+    const p3 = updateItem(p2, floorId, id, { rotation: 90 });
+    const box = floorExtent(p3, p3.floors[0])!;
+    expect(box.minX).toBe(0);
+    expect(box.minY).toBe(0);
+    expect(box.maxX).toBeCloseTo(6 + ITEM_CATALOG.sofa.depth / 2);
+    expect(box.maxY).toBeCloseTo(Math.max(4, 2 + ITEM_CATALOG.sofa.width / 2));
   });
 });
 
