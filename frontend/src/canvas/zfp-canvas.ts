@@ -45,6 +45,7 @@ import {
   DEVICE_PREFIX,
   placeAt,
   ridgeHandle,
+  shapeEditTarget,
   type CurveRef,
   type Hit,
   type Tool,
@@ -667,18 +668,16 @@ export class ZfpCanvas extends LitElement {
     if (!f || !includeGeometry) return null;
 
     const handleTol = 8;
-    for (const wall of f.walls) {
-      if (!this.selection.includes(wall.id)) continue;
+    const shape = shapeEditTarget(f, this.selection);
+    if (shape?.kind === "wall") {
       for (const end of ["a", "b"] as const) {
-        if (dist(toScreen(this._vp, wall[end]), s) <= handleTol) {
-          return { kind: "vertex", ref: { kind: "wall", id: wall.id, end }, pt: wall[end] };
+        if (dist(toScreen(this._vp, shape.wall[end]), s) <= handleTol) {
+          return { kind: "vertex", ref: { kind: "wall", id: shape.wall.id, end }, pt: shape.wall[end] };
         }
       }
-    }
-    for (const room of f.rooms) {
-      if (!this.selection.includes(room.id)) continue;
-      const i = room.points.findIndex((p) => dist(toScreen(this._vp, p), s) <= handleTol);
-      if (i >= 0) return { kind: "vertex", ref: { kind: "room", id: room.id, index: i }, pt: room.points[i] };
+    } else if (shape?.kind === "room") {
+      const i = shape.room.points.findIndex((p) => dist(toScreen(this._vp, p), s) <= handleTol);
+      if (i >= 0) return { kind: "vertex", ref: { kind: "room", id: shape.room.id, index: i }, pt: shape.room.points[i] };
     }
     // room-edge ◆ handles come after door handles so a door under a selected room's edge stays draggable
     const curveRefs = this.selectedCurveRefs(f);
@@ -1282,12 +1281,12 @@ export class ZfpCanvas extends LitElement {
     return this.editable && this.tool === "select" && !this.site && !this.placing;
   }
 
-  /** Edges of the selected walls/rooms that get a ◆ curve handle; walls with doors can't be curved. */
+  /** ◆ curve handles: every edge of the lone selected room, or the lone selected wall unless it has doors. */
   private selectedCurveRefs(f: Floor): CurveRef[] {
-    return [
-      ...f.walls.filter((wl) => this.selection.includes(wl.id) && !wl.openings?.length).map((wl): CurveRef => ({ kind: "wall", id: wl.id })),
-      ...f.rooms.filter((r) => this.selection.includes(r.id)).flatMap((r) => r.points.map((_, edge): CurveRef => ({ kind: "room", id: r.id, edge }))),
-    ];
+    const shape = shapeEditTarget(f, this.selection);
+    if (shape?.kind === "wall") return shape.wall.openings?.length ? [] : [{ kind: "wall", id: shape.wall.id }];
+    if (shape?.kind === "room") return shape.room.points.map((_, edge): CurveRef => ({ kind: "room", id: shape.room.id, edge }));
+    return [];
   }
 
   /** Selected rooms that get a ridge-direction handle (sloped roof, roof layer shown). */
@@ -1298,9 +1297,8 @@ export class ZfpCanvas extends LitElement {
 
   private renderSelectionHandles(f: Floor) {
     if (!this.editable || this.tool !== "select") return nothing;
-    const pts: Pt[] = [];
-    for (const w of f.walls) if (this.selection.includes(w.id)) pts.push(w.a, w.b);
-    for (const r of f.rooms) if (this.selection.includes(r.id)) pts.push(...r.points);
+    const shape = shapeEditTarget(f, this.selection);
+    const pts: Pt[] = shape?.kind === "wall" ? [shape.wall.a, shape.wall.b] : shape?.kind === "room" ? shape.room.points : [];
     const doors = this.doorHandlesShown
       ? f.walls.flatMap((w) => (w.openings ?? []).map((o) => {
           const s = toScreen(this._vp, lerp(w.a, w.b, o.offset));

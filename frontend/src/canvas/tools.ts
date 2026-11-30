@@ -28,8 +28,8 @@ import {
   DEFAULT_DOOR_WIDTH,
   DEVICE_PREFIX,
   flipOpening,
-  moveItems,
   moveRoomLabel,
+  moveSelection,
   moveVertex,
   newId,
   placeDevice,
@@ -38,6 +38,7 @@ import {
   setRoomEdgeCurve,
   setRoomRoof,
   setWallCurve,
+  splitSelection,
   unplaceDevice,
   updateItem,
   updateOpening,
@@ -255,6 +256,25 @@ export function applyCurveHandle(p: Project, floorId: string, ref: CurveRef, e: 
     : setRoomEdgeCurve(p, floorId, ref.id, ref.edge, control);
 }
 
+export type ShapeTarget = { kind: "wall"; wall: Wall } | { kind: "room"; room: Room };
+
+/** The wall or room whose vertex and ◆ handles are live: only when it is the whole selection. */
+export function shapeEditTarget(floor: Floor, selection: string[]): ShapeTarget | null {
+  if (selection.length !== 1) return null;
+  const wall = floor.walls.find((w) => w.id === selection[0]);
+  if (wall) return { kind: "wall", wall };
+  const room = floor.rooms.find((r) => r.id === selection[0]);
+  return room ? { kind: "room", room } : null;
+}
+
+/** Selection id of the entity a press landed on; null for handles and empty space. */
+function memberId(hit: Hit | null): string | null {
+  if (!hit) return null;
+  if (hit.kind === "device") return DEVICE_PREFIX + hit.ieee;
+  if (hit.kind === "wall" || hit.kind === "room" || hit.kind === "item" || hit.kind === "text") return hit.id;
+  return null;
+}
+
 const RIDGE_HANDLE_PX = 22;
 
 /** Ridge-direction handle of a sloped roof: on the line from the room's centroid along the ridge,
@@ -287,7 +307,7 @@ function aimRidge(p: Project, floor: Floor, roomId: string, world: Pt, free: boo
 // ---------- select ----------
 
 type Drag =
-  | { kind: "move"; ids: string[]; start: Pt; startScreen: Pt; moved: boolean; anchor: Pt }
+  | { kind: "move"; ids: string[]; start: Pt; startScreen: Pt; moved: boolean; anchor: Pt; ieee: string | null }
   | { kind: "vertex"; ref: VertexRef; start: Pt; startScreen: Pt; moved: boolean }
   | { kind: "device"; ieee: string; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "label"; roomId: string; startScreen: Pt; moved: boolean; offset: Pt }
@@ -296,6 +316,8 @@ type Drag =
   | { kind: "curve"; ref: CurveRef; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "ridge"; roomId: string; startScreen: Pt; moved: boolean }
   | { kind: "marquee"; start: Pt; startScreen: Pt; current: Pt; additive: boolean };
+
+type MoveDrag = Extract<Drag, { kind: "move" }>;
 
 export class SelectTool implements Tool {
   readonly id = "select" as const;
@@ -309,19 +331,24 @@ export class SelectTool implements Tool {
       : "default";
   }
 
+  /** A drag that moves the whole selection `ids`; a lone item drags by its center so it lands on the grid. */
+  private groupDrag(ids: string[], world: Pt, screen: Pt, host: ToolHost, ieee: string | null = null): MoveDrag {
+    const lone = ids.length === 1 ? host.floor.items?.find((it) => it.id === ids[0]) : undefined;
+    const anchor = lone ? { x: lone.x, y: lone.y } : host.snapGrid(world, false);
+    return { kind: "move", ids, start: world, startScreen: screen, moved: false, anchor, ieee };
+  }
+
+  /** Grid-snapped translation of a group drag (free with Shift). */
+  private groupDelta(d: MoveDrag, world: Pt, free: boolean, host: ToolHost): Pt {
+    return sub(host.snapGrid(sub(world, sub(d.start, d.anchor)), free), d.anchor);
+  }
+
   down(ev: PointerEvent, host: ToolHost): void {
     const hit = host.hitTest(ev);
     const world = host.world(ev);
     const screen = { x: ev.clientX, y: ev.clientY };
     const sel = host.selection;
 
-    if (hit?.kind === "device") {
-      const id = DEVICE_PREFIX + hit.ieee;
-      if (!sel.includes(id)) host.select(ev.shiftKey ? [...sel, id] : [id]);
-      const pl = host.project.placements[hit.ieee];
-      this.drag = { kind: "device", ieee: hit.ieee, startScreen: screen, moved: false, offset: sub(world, pl) };
-      return;
-    }
     if (hit?.kind === "vertex") {
       this.drag = { kind: "vertex", ref: hit.ref, start: hit.pt, startScreen: screen, moved: false };
       return;
@@ -345,28 +372,36 @@ export class SelectTool implements Tool {
       return;
     }
     if (hit?.kind === "label") {
+      if (sel.length > 1 && sel.includes(hit.roomId)) {
+        this.drag = this.groupDrag(sel, world, screen, host);
+        return;
+      }
       if (!sel.includes(hit.roomId)) host.select([hit.roomId]);
       const room = host.floor.rooms.find((r) => r.id === hit.roomId);
       const anchor = room ? roomLabelAnchor(room, host.vp.scale) : world;
       this.drag = { kind: "label", roomId: hit.roomId, startScreen: screen, moved: false, offset: sub(anchor, world) };
       return;
     }
-    if (hit?.kind === "wall" || hit?.kind === "room" || hit?.kind === "item" || hit?.kind === "text") {
+    const id = memberId(hit);
+    if (hit && id) {
       let ids = sel;
       if (ev.shiftKey) {
-        ids = sel.includes(hit.id) ? sel.filter((s) => s !== hit.id) : [...sel, hit.id];
+        if (sel.includes(id)) {
+          host.select(sel.filter((s) => s !== id));
+          return;
+        }
+        ids = [...sel, id];
         host.select(ids);
-      } else if (!sel.includes(hit.id)) {
-        ids = [hit.id];
+      } else if (!sel.includes(id)) {
+        ids = [id];
         host.select(ids);
       }
-      const geom = ids.filter((i) => !i.startsWith(DEVICE_PREFIX));
-      if (geom.length) {
-        // a lone item drags by its center so the center lands on the grid; anything else moves in grid steps
-        const lone = geom.length === 1 ? host.floor.items?.find((it) => it.id === geom[0]) : undefined;
-        const anchor = lone ? { x: lone.x, y: lone.y } : host.snapGrid(world, false);
-        this.drag = { kind: "move", ids: geom, start: world, startScreen: screen, moved: false, anchor };
+      if (hit.kind === "device" && ids.length === 1) {
+        const pl = host.project.placements[hit.ieee];
+        this.drag = { kind: "device", ieee: hit.ieee, startScreen: screen, moved: false, offset: sub(world, pl) };
+        return;
       }
+      this.drag = this.groupDrag(ids, world, screen, host, hit.kind === "device" && !ev.shiftKey ? hit.ieee : null);
       return;
     }
     this.drag = { kind: "marquee", start: world, startScreen: screen, current: world, additive: ev.shiftKey };
@@ -388,9 +423,7 @@ export class SelectTool implements Tool {
     if (!d.moved && !this.moved(ev, d.startScreen)) return;
     d.moved = true;
     if (d.kind === "move") {
-      const target = host.snapGrid(sub(world, sub(d.start, d.anchor)), ev.shiftKey);
-      const delta = sub(target, d.anchor);
-      host.setPreview(moveItems(host.project, host.floor.id, d.ids, delta));
+      host.setPreview(moveSelection(host.project, host.floor.id, d.ids, this.groupDelta(d, world, ev.shiftKey, host)));
     } else if (d.kind === "vertex") {
       this.snap = host.snap(world, { exclude: [d.start], free: ev.shiftKey });
       host.setPreview(moveVertex(host.project, host.floor.id, d.ref, this.snap.pt));
@@ -430,6 +463,7 @@ export class SelectTool implements Tool {
     }
     if (!d.moved) {
       if (d.kind === "device") host.emit("zfp-device-click", { ieee: d.ieee });
+      else if (d.kind === "move" && d.ieee) host.emit("zfp-device-click", { ieee: d.ieee });
       else if (d.kind === "opening" && !host.selection.includes(d.wallId)) host.select([d.wallId]);
       return;
     }
@@ -463,9 +497,8 @@ export class SelectTool implements Tool {
       return;
     }
     if (d.kind === "move") {
-      const target = host.snapGrid(sub(world, sub(d.start, d.anchor)), ev.shiftKey);
-      const delta = sub(target, d.anchor);
-      if (delta.x || delta.y) host.commit((p) => moveItems(p, host.floor.id, d.ids, delta));
+      const delta = this.groupDelta(d, world, ev.shiftKey, host);
+      if (delta.x || delta.y) host.commit((p) => moveSelection(p, host.floor.id, d.ids, delta));
     } else if (d.kind === "vertex") {
       const pt = host.snap(world, { exclude: [d.start], free: ev.shiftKey }).pt;
       host.commit((p) => moveVertex(p, host.floor.id, d.ref, pt));
@@ -483,8 +516,7 @@ export class SelectTool implements Tool {
   key(ev: KeyboardEvent, host: ToolHost): boolean {
     const sel = host.selection;
     if ((ev.key === "Delete" || ev.key === "Backspace") && sel.length) {
-      const devices = sel.filter((s) => s.startsWith(DEVICE_PREFIX)).map((s) => s.slice(DEVICE_PREFIX.length));
-      const geom = sel.filter((s) => !s.startsWith(DEVICE_PREFIX));
+      const { geom, devices } = splitSelection(sel);
       host.commit((p) => {
         let next = removeItems(p, host.floor.id, geom);
         for (const ieee of devices) next = unplaceDevice(next, ieee);
@@ -499,16 +531,7 @@ export class SelectTool implements Tool {
         x: ev.key === "ArrowLeft" ? -step : ev.key === "ArrowRight" ? step : 0,
         y: ev.key === "ArrowUp" ? -step : ev.key === "ArrowDown" ? step : 0,
       };
-      const geom = sel.filter((s) => !s.startsWith(DEVICE_PREFIX));
-      const devices = sel.filter((s) => s.startsWith(DEVICE_PREFIX)).map((s) => s.slice(DEVICE_PREFIX.length));
-      host.commit((p) => {
-        let next = geom.length ? moveItems(p, host.floor.id, geom, delta) : p;
-        for (const ieee of devices) {
-          const pl = next.placements[ieee];
-          if (pl) next = updatePlacement(next, ieee, { x: pl.x + delta.x, y: pl.y + delta.y });
-        }
-        return next;
-      });
+      host.commit((p) => moveSelection(p, host.floor.id, sel, delta));
       return true;
     }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "d") {
