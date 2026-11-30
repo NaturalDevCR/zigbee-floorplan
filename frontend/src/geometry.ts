@@ -208,7 +208,7 @@ export function doorSymbol(wall: Wall, o: Opening): DoorSymbol | null {
 /** Where a room's name/area label sits: the stored labelPos if it's inside the
  * room, else near the top-left corner, else the centroid as a last resort. */
 export function roomLabelAnchor(room: Room, scale: number, offset: Pt = { x: 0, y: 0 }): Pt {
-  const pts = room.points.map((pt) => add(pt, offset));
+  const pts = roomPolyline(room).map((pt) => add(pt, offset));
   if (room.labelPos) {
     const lp = add(room.labelPos, offset);
     if (pointInPolygon(lp, pts)) return lp;

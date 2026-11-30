@@ -9,6 +9,7 @@ import {
   pointInPolygon,
   polygonArea,
   roomLabelAnchor,
+  roomPolyline,
   unionBBox,
   wallSegmentsExcludingOpenings,
 } from "../geometry";
@@ -633,7 +634,10 @@ export class ZfpCanvas extends LitElement {
       }
     }
     if (this._vp.scale >= 14 && this.layers.labels) {
-      const byArea = [...f.rooms].sort((a, b) => polygonArea(a.points) - polygonArea(b.points));
+      const byArea = f.rooms
+        .map((r) => ({ r, area: polygonArea(roomPolyline(r)) }))
+        .sort((a, b) => a.area - b.area)
+        .map(({ r }) => r);
       for (const room of byArea) {
         const anchor = toScreen(this._vp, roomLabelAnchor(room, this._vp.scale));
         const width = Math.max(36, room.name.length * 7);
@@ -654,8 +658,11 @@ export class ZfpCanvas extends LitElement {
     }
     if (wallHit) return { kind: "wall", id: wallHit.id };
     // smallest room containing the point wins (nested rooms)
-    const rooms = f.rooms.filter((r) => pointInPolygon(w, r.points)).sort((a, b) => polygonArea(a.points) - polygonArea(b.points));
-    if (rooms.length) return { kind: "room", id: rooms[0].id };
+    const rooms = f.rooms
+      .map((r) => ({ r, poly: roomPolyline(r) }))
+      .filter(({ poly }) => pointInPolygon(w, poly))
+      .sort((a, b) => polygonArea(a.poly) - polygonArea(b.poly));
+    if (rooms.length) return { kind: "room", id: rooms[0].r.id };
     return null;
   }
 
@@ -1105,7 +1112,7 @@ export class ZfpCanvas extends LitElement {
       const anchor = toScreen(this._vp, roomLabelAnchor(r, this._vp.scale, { x: dx, y: dy }));
       return svg`<g class="room-label" transform="translate(${anchor.x} ${anchor.y})">
         <text>${r.name}</text>
-        <text class="area" dy="14">${polygonArea(r.points).toFixed(1)} m²</text>
+        <text class="area" dy="14">${polygonArea(roomPolyline(r)).toFixed(1)} m²</text>
       </g>`;
     });
   }

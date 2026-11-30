@@ -1,7 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { DEVICE_DRAG_TYPE } from "../canvas/zfp-canvas";
 import { DEVICE_PREFIX } from "../canvas/tools";
-import { dist, polygonArea } from "../geometry";
+import { dist, polygonArea, roomPolyline } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
 import { MATERIALS, SLAB_MATERIALS, WALL_MATERIALS, materialDb } from "../materials";
 import { BANDS } from "../rf/colormap";
@@ -196,7 +196,7 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
           ?disabled=${!ctx.canEdit}
           @change=${(e: Event) => ctx.editRoom(room.id, { name: (e.target as HTMLInputElement).value })}
       /></label>
-      <div class="kv"><span>${t("inspector.area")}</span><b>${fmt(polygonArea(room.points), 1)} m²</b></div>
+      <div class="kv"><span>${t("inspector.area")}</span><b>${fmt(polygonArea(roomPolyline(room)), 1)} m²</b></div>
     </section>`);
   }
   const items = (floor.items ?? []).filter((it) => selection.includes(it.id));

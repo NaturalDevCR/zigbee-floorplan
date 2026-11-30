@@ -1,5 +1,5 @@
 import { nothing, svg, type SVGTemplateResult } from "lit";
-import { add, dist, lerp, pointInPolygon, polygonArea, polygonCentroid, projectOnSegment, roomLabelAnchor, sub } from "../geometry";
+import { add, dist, lerp, pointInPolygon, polygonArea, polygonCentroid, projectOnSegment, roomLabelAnchor, roomPolyline, sub } from "../geometry";
 import { ITEM_CATALOG, itemCorners } from "../items";
 import {
   addItem,
@@ -263,7 +263,7 @@ export class SelectTool implements Tool {
       host.setPreview(updatePlacement(host.project, d.ieee, pt));
     } else if (d.kind === "label") {
       const room = host.floor.rooms.find((r) => r.id === d.roomId);
-      if (room) host.setPreview(moveRoomLabel(host.project, host.floor.id, d.roomId, labelTarget(add(world, d.offset), room.points, host.vp.scale)));
+      if (room) host.setPreview(moveRoomLabel(host.project, host.floor.id, d.roomId, labelTarget(add(world, d.offset), roomPolyline(room), host.vp.scale)));
     } else if (d.kind === "opening") {
       const offset = openingOffset(host.floor, d.wallId, d.openingId, world);
       if (offset !== null) host.setPreview(updateOpening(host.project, host.floor.id, d.wallId, d.openingId, { offset }));
@@ -303,7 +303,7 @@ export class SelectTool implements Tool {
     if (d.kind === "label") {
       const room = host.floor.rooms.find((r) => r.id === d.roomId);
       if (room) {
-        const target = labelTarget(add(world, d.offset), room.points, host.vp.scale);
+        const target = labelTarget(add(world, d.offset), roomPolyline(room), host.vp.scale);
         host.commit((p) => moveRoomLabel(p, host.floor.id, d.roomId, target));
       }
       return;
