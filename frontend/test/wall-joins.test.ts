@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { wallOutlines } from "../src/wall-joins";
-import type { Pt, Wall } from "../src/types";
+import { cachedWallOutlines, outlinePath, wallOutlines } from "../src/wall-joins";
+import type { Opening, Pt, Wall } from "../src/types";
 
 const p = (x: number, y: number): Pt => ({ x, y });
 const wall = (id: string, a: Pt, b: Pt, thickness = 0.2, extra: Partial<Wall> = {}): Wall => ({
@@ -11,6 +11,8 @@ const wall = (id: string, a: Pt, b: Pt, thickness = 0.2, extra: Partial<Wall> = 
   material: "drywall",
   ...extra,
 });
+
+const door = (offset: number, width: number): Opening => ({ id: `o${offset}`, offset, width, material: "wood", swing: "right" });
 
 // round to 1e-9 and fold -0 into 0 so float noise never fails an exact-coordinate check
 const R = (v: number) => Math.round(v * 1e9) / 1e9 + 0;
@@ -51,6 +53,50 @@ describe("wallOutlines", () => {
     expect(shape(out.get("n"))).toEqual(exp([[[0.1, 0.1], [0, 0], [-0.1, 0.1], [-0.1, 3], [0.1, 3]]]));
     expect(shape(out.get("w"))).toEqual(exp([[[-0.1, 0.1], [0, 0], [-0.1, -0.1], [-3, -0.1], [-3, 0.1]]]));
     expect(shape(out.get("s"))).toEqual(exp([[[-0.1, -0.1], [0, 0], [0.1, -0.1], [0.1, -3], [-0.1, -3]]]));
+  });
+
+  it("trims a T stem drawn to the host's centerline back to the host's near face", () => {
+    const out = wallOutlines([wall("host", p(0, 0), p(4, 0)), wall("stem", p(2, 0), p(2, 3), 0.1)]);
+    expect(shape(out.get("host"))).toEqual(exp([[[0, -0.1], [0, 0.1], [4, 0.1], [4, -0.1]]]));
+    expect(shape(out.get("stem"))).toEqual(exp([[[2.05, 0.1], [1.95, 0.1], [1.95, 3], [2.05, 3]]]));
+  });
+
+  it("keeps a T stem that already stops on the host's face", () => {
+    const out = wallOutlines([wall("host", p(0, 0), p(4, 0)), wall("stem", p(2, 3), p(2, 0.1), 0.1)]);
+    expect(shape(out.get("stem"))).toEqual(exp([[[1.95, 3], [2.05, 3], [2.05, 0.1], [1.95, 0.1]]]));
+  });
+
+  it("does not T-trim an end that only touches the host's end", () => {
+    const out = wallOutlines([wall("host", p(0, 0), p(4, 0)), wall("stub", p(4.05, 0), p(4.05, 3), 0.1)]);
+    expect(shape(out.get("stub"))).toEqual(exp([[[4.1, 0], [4, 0], [4, 3], [4.1, 3]]]));
+  });
+
+  it("splits a wall into one piece per solid span around a door", () => {
+    const out = wallOutlines([wall("w", p(0, 0), p(4, 0), 0.2, { openings: [door(0.5, 1)] })]);
+    expect(shape(out.get("w"))).toEqual(
+      exp([
+        [[1.5, -0.1], [0, -0.1], [0, 0.1], [1.5, 0.1]],
+        [[2.5, -0.1], [2.5, 0.1], [4, 0.1], [4, -0.1]],
+      ]),
+    );
+  });
+
+  it("keeps the corner join on the piece next to the junction", () => {
+    const out = wallOutlines([
+      wall("w", p(0, 0), p(4, 0), 0.2, { openings: [door(0.5, 1)] }),
+      wall("v", p(0, 0), p(0, 3)),
+    ]);
+    expect(shape(out.get("w"))).toEqual(
+      exp([
+        [[1.5, -0.1], [-0.1, -0.1], [0.1, 0.1], [1.5, 0.1]],
+        [[2.5, -0.1], [2.5, 0.1], [4, 0.1], [4, -0.1]],
+      ]),
+    );
+  });
+
+  it("returns no pieces when an opening spans the whole wall", () => {
+    const out = wallOutlines([wall("w", p(0, 0), p(1, 0), 0.2, { openings: [door(0.5, 2)] })]);
+    expect(out.get("w")).toEqual([]);
   });
 
   it("miters walls of different thickness on their own faces", () => {
@@ -111,5 +157,24 @@ describe("wallOutlines", () => {
     const out = wallOutlines([wall("z", p(1, 1), p(1, 1)), wall("w", p(0, 0), p(4, 0))]);
     expect(out.has("z")).toBe(false);
     expect(shape(out.get("w"))).toEqual(exp([[[0, -0.1], [0, 0.1], [4, 0.1], [4, -0.1]]]));
+  });
+});
+
+describe("cachedWallOutlines", () => {
+  it("reuses the result for the same walls array and recomputes for a new one", () => {
+    const walls = [wall("w", p(0, 0), p(4, 0))];
+    const first = cachedWallOutlines(walls);
+    expect(cachedWallOutlines(walls)).toBe(first);
+    const moved = [wall("w", p(0, 0), p(5, 0))];
+    expect(shape(cachedWallOutlines(moved).get("w"))).toEqual(exp([[[0, -0.1], [0, 0.1], [5, 0.1], [5, -0.1]]]));
+  });
+});
+
+describe("outlinePath", () => {
+  it("writes one closed subpath per piece", () => {
+    expect(outlinePath([[p(0, 0), p(1, 0), p(1, 1)], [p(2, 0), p(3, 0), p(3, 1)]])).toBe(
+      "M0 0 L1 0 L1 1 Z M2 0 L3 0 L3 1 Z",
+    );
+    expect(outlinePath([])).toBe("");
   });
 });
