@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gridPoint, snapContextFor, snapPoint, type SnapContext } from "../src/canvas/snapping";
+import { gridPoint, readSnapPrefs, snapContextFor, snapPoint, type SnapContext } from "../src/canvas/snapping";
 import { fitViewport, toScreen, toWorld, zoomAt } from "../src/canvas/viewport";
 import { addBuilding, addFloor, addRoom, addWalls, createProject, setWallCurve } from "../src/project/ops";
 import type { Pt, Wall } from "../src/types";
@@ -183,5 +183,24 @@ describe("snapContextFor", () => {
     expect(ctx.vertices).toEqual([]);
     expect(ctx.walls).toEqual([]);
     expect(ctx.anchor).toBeNull();
+  });
+});
+
+describe("readSnapPrefs", () => {
+  it("defaults both toggles on for old prefs", () => {
+    expect(readSnapPrefs({})).toEqual({ snapGrid: true, snapObjects: true });
+    expect(readSnapPrefs({ gridSize: 0.25, layers: {} })).toEqual({ snapGrid: true, snapObjects: true });
+  });
+
+  it("keeps explicit booleans", () => {
+    expect(readSnapPrefs({ snapGrid: false, snapObjects: true })).toEqual({ snapGrid: false, snapObjects: true });
+    expect(readSnapPrefs({ snapGrid: true, snapObjects: false })).toEqual({ snapGrid: true, snapObjects: false });
+  });
+
+  it("treats hostile values as on", () => {
+    expect(readSnapPrefs({ snapGrid: "no", snapObjects: 0 })).toEqual({ snapGrid: true, snapObjects: true });
+    expect(readSnapPrefs(null)).toEqual({ snapGrid: true, snapObjects: true });
+    expect(readSnapPrefs("x")).toEqual({ snapGrid: true, snapObjects: true });
+    expect(readSnapPrefs([false, false])).toEqual({ snapGrid: true, snapObjects: true });
   });
 });

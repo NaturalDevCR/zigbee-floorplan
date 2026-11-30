@@ -1,6 +1,7 @@
 import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult } from "lit";
 import "../canvas/zfp-canvas";
 import { DEFAULT_LAYERS, type Layers, type SiteView, type ZfpCanvas } from "../canvas/zfp-canvas";
+import { readSnapPrefs } from "../canvas/snapping";
 import { DEVICE_PREFIX, type ToolId } from "../canvas/tools";
 import { prepareImage } from "../data/api";
 import { FloorplanController, type Notice } from "../data/controller";
@@ -105,6 +106,8 @@ interface Prefs {
   wallMaterial: MaterialId;
   wallThickness: number;
   gridSize: number;
+  snapGrid?: boolean;
+  snapObjects?: boolean;
   mode: "view" | "edit";
   view?: { site: boolean; buildingId: string | null; floorId: string | null; level: number };
 }
@@ -148,6 +151,8 @@ export class ZigbeeFloorplanPanel extends LitElement {
     _wallThickness: { state: true },
     _itemType: { state: true },
     _gridSize: { state: true },
+    _snapGrid: { state: true },
+    _snapObjects: { state: true },
     _highlight: { state: true },
     _search: { state: true },
     _menu: { state: true },
@@ -177,6 +182,8 @@ export class ZigbeeFloorplanPanel extends LitElement {
   declare _wallThickness: number;
   declare _itemType: ItemType;
   declare _gridSize: number;
+  declare _snapGrid: boolean;
+  declare _snapObjects: boolean;
   declare _highlight: string | null;
   declare _search: string;
   declare _menu: boolean;
@@ -213,6 +220,9 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._wallThickness = prefs.wallThickness ?? 0.15;
     this._itemType = "chair";
     this._gridSize = prefs.gridSize ?? 0.25;
+    const snap = readSnapPrefs(prefs);
+    this._snapGrid = snap.snapGrid;
+    this._snapObjects = snap.snapObjects;
     this._highlight = null;
     this._search = "";
     this._menu = false;
@@ -397,6 +407,8 @@ export class ZigbeeFloorplanPanel extends LitElement {
       wallMaterial: this._wallMaterial,
       wallThickness: this._wallThickness,
       gridSize: this._gridSize,
+      snapGrid: this._snapGrid,
+      snapObjects: this._snapObjects,
       mode: this._mode,
       view: { site: this._site, buildingId: this._buildingId, floorId: this._floorId, level: this._level },
     });
@@ -944,6 +956,8 @@ export class ZigbeeFloorplanPanel extends LitElement {
       .wallThickness=${this._wallThickness}
       .itemType=${this._itemType}
       .gridSize=${this._gridSize}
+      .snapGrid=${this._snapGrid}
+      .snapObjects=${this._snapObjects}
       .highlight=${this._highlight}
       .editHint=${!!this.ctrl?.canEdit && this._mode === "view"}
       @zfp-edit-hint=${() => this.toast?.show(this.t("hint.switch_to_edit"))}
@@ -994,7 +1008,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
         <button class="fab ${this._layersOpen ? "active" : ""}" @click=${() => (this._layersOpen = !this._layersOpen)}>
           ${icon(mdiLayersOutline, 18)}<span>${t("layers.title")}</span></button>
         ${this._layersOpen ? this.renderLayers() : nothing}
-        ${this.canEdit && !this._site && (this._tool === "wall" || this._tool === "room" || this._tool === "select" || this._tool === "item")
+        ${this.canEdit && !this._site && (this._tool === "wall" || this._tool === "room" || this._tool === "select" || this._tool === "item" || this._tool === "measure")
           ? this.renderToolOptions()
           : nothing}
       </div>
@@ -1067,7 +1081,17 @@ export class ZigbeeFloorplanPanel extends LitElement {
               @click=${() => (this._itemType = type)}>${icon(ITEM_CATALOG[type].icon, 20)}</button>`)}
           </div>`
         : nothing}
-      <select title="Grid" @change=${(e: Event) => {
+      <button class="snap-toggle ${this._snapGrid ? "active" : ""}" aria-pressed=${this._snapGrid ? "true" : "false"}
+        title=${t("snap.grid_title")} @click=${() => {
+          this._snapGrid = !this._snapGrid;
+          this.persistPrefs();
+        }}>${t("snap.grid")}</button>
+      <button class="snap-toggle ${this._snapObjects ? "active" : ""}" aria-pressed=${this._snapObjects ? "true" : "false"}
+        title=${t("snap.objects_title")} @click=${() => {
+          this._snapObjects = !this._snapObjects;
+          this.persistPrefs();
+        }}>${t("snap.objects")}</button>
+      <select title=${t("snap.grid_size")} @change=${(e: Event) => {
         this._gridSize = parseFloat((e.target as HTMLSelectElement).value);
         this.persistPrefs();
       }}>
@@ -1638,6 +1662,23 @@ export class ZigbeeFloorplanPanel extends LitElement {
         width: auto;
         font-size: 13px;
         padding: 0 8px;
+      }
+      .snap-toggle {
+        height: 28px;
+        border-radius: 14px;
+        border: none;
+        padding: 0 10px;
+        font: inherit;
+        font-size: 13px;
+        white-space: nowrap;
+        cursor: pointer;
+        background: var(--zfp-surface-2);
+        color: var(--zfp-text-2);
+      }
+      .snap-toggle.active {
+        background: var(--zfp-accent-soft);
+        color: var(--zfp-accent);
+        font-weight: 600;
       }
       .banners {
         position: absolute;

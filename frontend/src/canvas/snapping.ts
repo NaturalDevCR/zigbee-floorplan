@@ -178,3 +178,12 @@ export function snapContextFor(
     exclude: opts.exclude,
   };
 }
+
+/** Snap toggles from stored panel prefs; anything but an explicit boolean means on. */
+export function readSnapPrefs(raw: unknown): { snapGrid: boolean; snapObjects: boolean } {
+  const o = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  return {
+    snapGrid: typeof o.snapGrid === "boolean" ? o.snapGrid : true,
+    snapObjects: typeof o.snapObjects === "boolean" ? o.snapObjects : true,
+  };
+}
