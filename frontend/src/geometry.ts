@@ -1,4 +1,4 @@
-import type { Pt } from "./types";
+import type { Pt, Room } from "./types";
 
 export interface BBox {
   minX: number;
@@ -102,6 +102,22 @@ export function polygonCentroid(poly: Pt[]): Pt {
     y += p.y;
   }
   return { x: x / poly.length, y: y / poly.length };
+}
+
+/** Where a room's name/area label sits: the stored labelPos if it's inside the
+ * room, else near the top-left corner, else the centroid as a last resort. */
+export function roomLabelAnchor(room: Room, scale: number, offset: Pt = { x: 0, y: 0 }): Pt {
+  const pts = room.points.map((pt) => add(pt, offset));
+  if (room.labelPos) {
+    const lp = add(room.labelPos, offset);
+    if (pointInPolygon(lp, pts)) return lp;
+    return polygonCentroid(pts);
+  }
+  const box = bboxOf(pts)!;
+  // top-left corner keeps labels clear of devices, which tend to sit mid-room
+  const near = { x: box.minX + 10 / scale, y: box.minY + 18 / scale };
+  if (pointInPolygon(near, pts)) return near;
+  return polygonCentroid(pts);
 }
 
 export function bboxOf(points: Pt[]): BBox | null {

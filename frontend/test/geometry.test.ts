@@ -5,6 +5,7 @@ import {
   pointInPolygon,
   polygonArea,
   projectOnSegment,
+  roomLabelAnchor,
   segIntersect,
   segIntersectPoint,
 } from "../src/geometry";
@@ -60,5 +61,25 @@ describe("segments", () => {
   it("bbox", () => {
     expect(bboxOf([p(1, 2), p(-1, 5)])).toEqual({ minX: -1, minY: 2, maxX: 1, maxY: 5 });
     expect(bboxOf([])).toBeNull();
+  });
+});
+
+describe("roomLabelAnchor", () => {
+  const room = { id: "r1", name: "Kitchen", points: [p(0, 0), p(4, 0), p(4, 3), p(0, 3)] };
+
+  it("uses labelPos when set and inside the polygon", () => {
+    expect(roomLabelAnchor({ ...room, labelPos: p(2, 1) }, 40)).toEqual(p(2, 1));
+  });
+
+  it("falls back to 10px/18px in from the top-left corner when labelPos is absent", () => {
+    expect(roomLabelAnchor(room, 40)).toEqual(p(0.25, 0.45));
+  });
+
+  it("falls back to the centroid when a stored labelPos is outside the polygon", () => {
+    expect(roomLabelAnchor({ ...room, labelPos: p(100, 100) }, 40)).toEqual(p(2, 1.5));
+  });
+
+  it("applies the offset to both the room and a stored labelPos", () => {
+    expect(roomLabelAnchor({ ...room, labelPos: p(2, 1) }, 40, p(10, 20))).toEqual(p(12, 21));
   });
 });
