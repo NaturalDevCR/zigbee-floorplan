@@ -80,6 +80,9 @@ export const paneStyles = css`
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
+  .kv.selection-row {
+    align-items: center;
+  }
   .material-swatch {
     display: flex;
     align-items: center;

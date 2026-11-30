@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { bboxCenter } from "../src/geometry";
+import { translator } from "../src/i18n";
 import {
   addBuilding,
   addFloor,
@@ -198,5 +199,30 @@ describe("rotateSelectionInPlace", () => {
     const { project, floorId } = fixture();
     expect(rotateSelectionInPlace(project, floorId, [dev("0x1")], 90)).toBe(project);
     expect(rotateSelectionInPlace(project, "missing", ["x"], 90)).toBe(project);
+  });
+});
+
+describe("inspector quarter turns", () => {
+  it("↻ then ↺ restores a mixed selection of walls, items and devices", () => {
+    const { project, floorId, wallId } = fixture();
+    const a = addItem(project, floorId, "sofa", p(1, 2), "Sofa");
+    const ids = [wallId, a.id, dev("0x1")];
+    const cw = rotateSelectionInPlace(a.project, floorId, ids, 90);
+    expect(cw).not.toBe(a.project);
+    expect(floorOf(cw, floorId).items![0].rotation).toBe(90);
+    const back = rotateSelectionInPlace(cw, floorId, ids, -90);
+    expect(floorOf(back, floorId).walls).toEqual(floorOf(a.project, floorId).walls);
+    expect(floorOf(back, floorId).items).toEqual(floorOf(a.project, floorId).items);
+    expect(back.placements["0x1"]).toEqual(a.project.placements["0x1"]);
+  });
+
+  it("has English and Spanish labels", () => {
+    for (const lang of ["en", "es"]) {
+      const t = translator(lang);
+      for (const key of ["inspector.selection", "inspector.rotate_ccw", "inspector.rotate_cw"] as const) {
+        expect(t(key)).not.toBe(key);
+      }
+    }
+    expect(translator("es")("inspector.selection")).toBe("Selección");
   });
 });

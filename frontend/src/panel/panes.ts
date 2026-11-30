@@ -7,7 +7,7 @@ import { MATERIALS, SLAB_MATERIALS, WALL_MATERIALS, materialDb } from "../materi
 import { BANDS } from "../rf/colormap";
 import type { RfResult } from "../rf/engine";
 import { txDefault } from "../rf/model";
-import { BUILDING_COLORS, flipOpening, floorsOf, MIN_OPENING_WIDTH, MIN_WALL_LENGTH, setWallHeight } from "../project/ops";
+import { BUILDING_COLORS, flipOpening, floorsOf, MIN_OPENING_WIDTH, MIN_WALL_LENGTH, rotatableSelection, setWallHeight } from "../project/ops";
 import { getTopology } from "../topology";
 import { ITEM_CATALOG } from "../items";
 import { MAX_TEXT_LENGTH, MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../text-labels";
@@ -73,6 +73,8 @@ export interface PaneContext {
   editRoof(roomId: string, roof: Roof | undefined): void;
   removeSkylight(roomId: string, id: string): void;
   editItem(id: string, patch: Partial<Omit<Item, "id">>): void;
+  /** turn the selection about its bounding-box center (one undo step); degrees, clockwise */
+  rotateSelection(deg: number): void;
   editTextLabel(id: string, patch: Partial<Omit<TextLabel, "id">>): void;
   editPlacement(ieee: string, patch: Partial<Placement>): void;
   editFloor(patch: Partial<Floor>): void;
@@ -287,6 +289,17 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
   if (deviceIds.length) {
     parts.push(html`<section><div class="section-title">${t("tab.devices")}</div>
       ${deviceIds.map((ieee) => deviceRow(ctx, ieee, ctx.network?.devices.find((d) => d.ieee === ieee)))}</section>`);
+  }
+  if (ctx.canEdit && rotatableSelection(project, floor, selection)) {
+    parts.unshift(html`<section class="tight">
+      <div class="kv selection-row"><span>${t("inspector.selection")}</span>
+        <span class="btn-row">
+          <button class="btn small" title=${t("inspector.rotate_ccw")} aria-label=${t("inspector.rotate_ccw")}
+            @click=${() => ctx.rotateSelection(-90)}>↺ 90°</button>
+          <button class="btn small" title=${t("inspector.rotate_cw")} aria-label=${t("inspector.rotate_cw")}
+            @click=${() => ctx.rotateSelection(90)}>↻ 90°</button>
+        </span></div>
+    </section>`);
   }
   return html`${parts}`;
 }
