@@ -1,7 +1,8 @@
 import { nothing, svg, type SVGTemplateResult } from "lit";
 import { add, dist, lerp, pointInPolygon, polygonArea, polygonCentroid, projectOnSegment, roomLabelAnchor, sub } from "../geometry";
-import { itemCorners } from "../items";
+import { ITEM_CATALOG, itemCorners } from "../items";
 import {
+  addItem,
   addOpening,
   addRoom,
   addWalls,
@@ -18,11 +19,11 @@ import {
   updatePlacement,
   type VertexRef,
 } from "../project/ops";
-import type { Floor, Item, MaterialId, Project, Pt, Wall } from "../types";
+import type { Floor, Item, ItemType, MaterialId, Project, Pt, Wall } from "../types";
 import type { SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
 
-export type ToolId = "select" | "wall" | "room" | "calibrate" | "measure" | "pan" | "image" | "crop" | "door";
+export type ToolId = "select" | "wall" | "room" | "calibrate" | "measure" | "pan" | "image" | "crop" | "door" | "item";
 
 export type Hit =
   | { kind: "device"; ieee: string }
@@ -44,6 +45,7 @@ export interface ToolHost {
   readonly selection: string[];
   readonly wallMaterial: MaterialId;
   readonly wallThickness: number;
+  readonly itemType: ItemType;
   readonly gridSize: number;
   world(ev: PointerEvent | MouseEvent): Pt;
   toScreen(p: Pt): Pt;
@@ -660,6 +662,55 @@ export class DoorTool implements Tool {
   }
 }
 
+// ---------- furniture ----------
+
+export class ItemTool implements Tool {
+  readonly id = "item" as const;
+  private hover: Pt | null = null;
+
+  cursor(): string {
+    return "copy";
+  }
+
+  down(ev: PointerEvent, host: ToolHost): void {
+    if (ev.button !== 0) return;
+    const pt = host.snap(host.world(ev), { gridOnly: true, free: ev.shiftKey }).pt;
+    const type = host.itemType;
+    let id = "";
+    host.commit((p) => {
+      const res = addItem(p, host.floor.id, type, pt, host.t(`item.${type}`));
+      id = res.id;
+      return res.project;
+    });
+    if (id) host.select([id]);
+  }
+
+  move(ev: PointerEvent, host: ToolHost): void {
+    this.hover = host.snap(host.world(ev), { gridOnly: true, free: ev.shiftKey }).pt;
+    host.redraw();
+  }
+
+  up(): void {}
+
+  key(): boolean {
+    return false;
+  }
+
+  cancel(host: ToolHost): void {
+    this.hover = null;
+    host.redraw();
+  }
+
+  overlay(host: ToolHost) {
+    if (!this.hover) return nothing;
+    const def = ITEM_CATALOG[host.itemType];
+    const c = host.toScreen(this.hover);
+    const w = def.width * host.vp.scale;
+    const h = def.depth * host.vp.scale;
+    return svg`<rect class="item-ghost" x=${c.x - w / 2} y=${c.y - h / 2} width=${w} height=${h} rx="3"></rect>`;
+  }
+}
+
 // ---------- two-point tools (measure / calibrate) ----------
 
 class TwoPointTool implements Tool {
@@ -1020,6 +1071,8 @@ export function createTool(id: ToolId): Tool {
       return new CropTool();
     case "door":
       return new DoorTool();
+    case "item":
+      return new ItemTool();
     default:
       return new SelectTool();
   }

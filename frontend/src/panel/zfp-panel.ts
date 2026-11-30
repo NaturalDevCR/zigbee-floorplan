@@ -7,6 +7,7 @@ import { FloorplanController, type Notice } from "../data/controller";
 import type { HomeAssistant } from "../data/hass";
 import { dist } from "../geometry";
 import { relativeTime, translator, type I18nKey, type Translate } from "../i18n";
+import { ITEM_CATALOG, ITEM_TYPES } from "../items";
 import { WALL_MATERIALS, materialDb } from "../materials";
 import {
   addBuilding,
@@ -25,6 +26,7 @@ import {
   setGhostFloor,
   unplaceDevice,
   updateFloor,
+  updateItem,
   updateOpening,
   updatePlacement,
   updateRoom,
@@ -33,7 +35,7 @@ import {
 } from "../project/ops";
 import { RfClient } from "../rf/client";
 import type { RfResult } from "../rf/engine";
-import type { MaterialId, Project, Pt } from "../types";
+import type { ItemType, MaterialId, Project, Pt } from "../types";
 import "../ui/device-detail";
 import "../ui/dialog";
 import type { ZfpDialog } from "../ui/dialog";
@@ -65,6 +67,7 @@ import {
   mdiUpload,
   mdiVectorPolygon,
   mdiDoor,
+  mdiSofaOutline,
   mdiWall,
   mdiEyeOutline,
   mdiEyeOffOutline,
@@ -139,6 +142,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     _buildingMenu: { state: true },
     _wallMaterial: { state: true },
     _wallThickness: { state: true },
+    _itemType: { state: true },
     _gridSize: { state: true },
     _highlight: { state: true },
     _search: { state: true },
@@ -167,6 +171,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
   declare _buildingMenu: boolean;
   declare _wallMaterial: MaterialId;
   declare _wallThickness: number;
+  declare _itemType: ItemType;
   declare _gridSize: number;
   declare _highlight: string | null;
   declare _search: string;
@@ -202,6 +207,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._imageUrls = {};
     this._wallMaterial = prefs.wallMaterial ?? "brick";
     this._wallThickness = prefs.wallThickness ?? 0.15;
+    this._itemType = "chair";
     this._gridSize = prefs.gridSize ?? 0.25;
     this._highlight = null;
     this._search = "";
@@ -709,7 +715,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       return;
     }
     if (mod || ev.altKey) return;
-    const tools: Record<string, ToolId> = { v: "select", w: "wall", r: "room", d: "door", m: "measure", h: "pan", c: "calibrate" };
+    const tools: Record<string, ToolId> = { v: "select", w: "wall", r: "room", d: "door", i: "item", m: "measure", h: "pan", c: "calibrate" };
     if (editing && tools[key]) {
       if (key === "c" && !getFloor(this.project, this._floorId)?.background) return;
       this.setTool(tools[key]);
@@ -904,6 +910,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       ${tool("wall", mdiWall, "tool.wall", "W")}
       ${tool("room", mdiVectorPolygon, "tool.room", "R")}
       ${tool("door", mdiDoor, "tool.door", "D", !floor)}
+      ${tool("item", mdiSofaOutline, "tool.item", "I", !floor)}
       ${tool("measure", mdiRuler, "tool.measure", "M")}
       ${tool("calibrate", mdiRulerSquareCompass, "tool.calibrate", "C", !floor?.background)}
       ${tool("pan", mdiHandBackRightOutline, "tool.pan", "H")}
@@ -930,6 +937,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       .t=${this.t}
       .wallMaterial=${this._wallMaterial}
       .wallThickness=${this._wallThickness}
+      .itemType=${this._itemType}
       .gridSize=${this._gridSize}
       .highlight=${this._highlight}
       .editHint=${!!this.ctrl?.canEdit && this._mode === "view"}
@@ -981,7 +989,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
         <button class="fab ${this._layersOpen ? "active" : ""}" @click=${() => (this._layersOpen = !this._layersOpen)}>
           ${icon(mdiLayersOutline, 18)}<span>${t("layers.title")}</span></button>
         ${this._layersOpen ? this.renderLayers() : nothing}
-        ${this.canEdit && !this._site && (this._tool === "wall" || this._tool === "room" || this._tool === "select")
+        ${this.canEdit && !this._site && (this._tool === "wall" || this._tool === "room" || this._tool === "select" || this._tool === "item")
           ? this.renderToolOptions()
           : nothing}
       </div>
@@ -1046,6 +1054,13 @@ export class ZigbeeFloorplanPanel extends LitElement {
               ${[0.08, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4].map((v) => html`<option value=${v} ?selected=${v === this._wallThickness}>${v * 100} cm</option>`)}
             </select>`
         : nothing}
+      ${this._tool === "item"
+        ? html`<div class="item-palette">
+            ${ITEM_TYPES.map((type) => html`<button class="icon-btn ${this._itemType === type ? "active" : ""}"
+              title=${t(`item.${type}` as I18nKey)} aria-label=${t(`item.${type}` as I18nKey)}
+              @click=${() => (this._itemType = type)}>${icon(ITEM_CATALOG[type].icon, 20)}</button>`)}
+          </div>`
+        : nothing}
       <select title="Grid" @change=${(e: Event) => {
         this._gridSize = parseFloat((e.target as HTMLSelectElement).value);
         this.persistPrefs();
@@ -1097,6 +1112,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       editOpening: (wallId, openingId, patch) => this.edit((p) => updateOpening(p, fid, wallId, openingId, patch)),
       removeOpening: (wallId, openingId) => this.edit((p) => removeOpening(p, fid, wallId, openingId)),
       editRoom: (id, patch) => this.edit((p) => updateRoom(p, fid, id, patch)),
+      editItem: (id, patch) => this.edit((p) => updateItem(p, fid, id, patch)),
       editPlacement: (ieee, patch) => this.edit((p) => updatePlacement(p, ieee, patch)),
       editFloor: (patch) => this.edit((p) => updateFloor(p, fid, patch)),
       setGhostFloor: (ghostFloorId) => this.edit((p) => setGhostFloor(p, fid, ghostFloorId)),
@@ -1597,6 +1613,14 @@ export class ZigbeeFloorplanPanel extends LitElement {
         background: var(--zfp-surface);
         box-shadow: var(--zfp-shadow);
         border: 1px solid var(--zfp-divider);
+      }
+      .item-palette {
+        display: flex;
+        gap: 2px;
+      }
+      .item-palette .icon-btn {
+        width: 28px;
+        height: 28px;
       }
       .tool-options select {
         height: 28px;

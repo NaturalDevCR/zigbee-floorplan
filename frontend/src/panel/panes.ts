@@ -9,7 +9,8 @@ import type { RfResult } from "../rf/engine";
 import { txDefault } from "../rf/model";
 import { BUILDING_COLORS, floorsOf } from "../project/ops";
 import { getTopology } from "../topology";
-import type { Building, Floor, MaterialId, NetworkState, Opening, Placement, Project, RfSettings, Room, Wall, ZDevice } from "../types";
+import { ITEM_CATALOG } from "../items";
+import type { Building, Floor, Item, MaterialId, NetworkState, Opening, Placement, Project, RfSettings, Room, Wall, ZDevice } from "../types";
 import { deviceHealth, HEALTH_COLOR, isWeakRssi, LQI_WEAK, lqiColor, TYPE_COLOR, TYPE_ICON } from "../ui/device-style";
 import {
   icon,
@@ -49,6 +50,7 @@ export interface PaneContext {
   editOpening(wallId: string, openingId: string, patch: Partial<Omit<Opening, "id">>): void;
   removeOpening(wallId: string, openingId: string): void;
   editRoom(id: string, patch: Partial<Room>): void;
+  editItem(id: string, patch: Partial<Omit<Item, "id">>): void;
   editPlacement(ieee: string, patch: Partial<Placement>): void;
   editFloor(patch: Partial<Floor>): void;
   setGhostFloor(floorId: string | undefined): void;
@@ -191,6 +193,20 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
           @change=${(e: Event) => ctx.editRoom(room.id, { name: (e.target as HTMLInputElement).value })}
       /></label>
       <div class="kv"><span>${t("inspector.area")}</span><b>${fmt(polygonArea(room.points), 1)} m²</b></div>
+    </section>`);
+  }
+  const items = (floor.items ?? []).filter((it) => selection.includes(it.id));
+  for (const it of items) {
+    parts.push(html`<section>
+      <div class="section-title">${icon(ITEM_CATALOG[it.type].icon, 16)} ${t(`item.${it.type}` as I18nKey)}</div>
+      <label class="field"><span>${t("inspector.item_name")}</span>
+        <input type="text" .value=${it.name} ?disabled=${!ctx.canEdit}
+          @change=${(e: Event) => ctx.editItem(it.id, { name: (e.target as HTMLInputElement).value })} /></label>
+      <div class="row">
+        ${numberField(t("inspector.width"), it.width, (v) => ctx.editItem(it.id, { width: Math.max(0.1, v) }), { min: 0.1, step: 0.05, disabled: !ctx.canEdit })}
+        ${numberField(t("inspector.depth"), it.depth, (v) => ctx.editItem(it.id, { depth: Math.max(0.1, v) }), { min: 0.1, step: 0.05, disabled: !ctx.canEdit })}
+      </div>
+      ${numberField(t("inspector.rotation"), Math.round(it.rotation * 10) / 10, (v) => ctx.editItem(it.id, { rotation: ((v % 360) + 360) % 360 }), { step: 15, disabled: !ctx.canEdit })}
     </section>`);
   }
   if (deviceIds.length) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DoorTool, SelectTool, type Hit, type ToolHost } from "../src/canvas/tools";
-import { addBuilding, addFloor, addOpening, addWalls, createProject } from "../src/project/ops";
+import { DoorTool, ItemTool, SelectTool, type Hit, type ToolHost } from "../src/canvas/tools";
+import { addBuilding, addFloor, addItem, addOpening, addWalls, createProject } from "../src/project/ops";
 import type { Project, Pt } from "../src/types";
 
 const p = (x: number, y: number) => ({ x, y });
@@ -23,6 +23,7 @@ function fakeHost(project: Project, floorId: string, hit: Hit | null = null) {
     },
     wallMaterial: "drywall",
     wallThickness: 0.15,
+    itemType: "sofa",
     gridSize: 0.1,
     world: (ev) => p(ev.clientX / SCALE, ev.clientY / SCALE),
     toScreen: (pt) => p(pt.x * SCALE, pt.y * SCALE),
@@ -146,5 +147,42 @@ describe("SelectTool door drag", () => {
     tool.up(ev(p(2.5, 0)), host);
     expect(state.commits).toBe(0);
     expect(state.selection).toEqual([wallId]);
+  });
+});
+
+describe("furniture items", () => {
+  it("ItemTool places the chosen type at the click and selects it", () => {
+    const { project, floorId } = withWall();
+    const { host, state } = fakeHost(project, floorId);
+    new ItemTool().down(ev(p(2, 3)), host);
+    const items = state.project.floors[0].items!;
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ type: "sofa", name: "item.sofa", x: 2, y: 3, rotation: 0 });
+    expect(state.selection).toEqual([items[0].id]);
+  });
+
+  it("SelectTool drags an item to move it", () => {
+    const { project, floorId } = withWall();
+    const { project: p1, id } = addItem(project, floorId, "chair", p(2, 2), "Chair");
+    const { host, state } = fakeHost(p1, floorId, { kind: "item", id });
+    const tool = new SelectTool();
+    tool.down(ev(p(2, 2)), host);
+    expect(state.selection).toEqual([id]);
+    tool.move(ev(p(3, 3)), host);
+    tool.up(ev(p(3, 3)), host);
+    expect(state.project.floors[0].items![0]).toMatchObject({ x: 3, y: 3 });
+  });
+
+  it("SelectTool rotate grip snaps to 15 degrees", () => {
+    const { project, floorId } = withWall();
+    const { project: p1, id } = addItem(project, floorId, "chair", p(2, 2), "Chair");
+    const { host, state } = fakeHost(p1, floorId, { kind: "rotate", id });
+    const tool = new SelectTool();
+    tool.down(ev(p(2, 1)), host);
+    tool.move(ev(p(3, 2.1)), host);
+    expect(state.preview?.floors[0].items![0].rotation).toBe(90);
+    tool.up(ev(p(3, 2.1)), host);
+    expect(state.project.floors[0].items![0].rotation).toBe(90);
+    expect(state.preview).toBeNull();
   });
 });

@@ -49,6 +49,7 @@ export {
   mdiRuler,
   mdiRulerSquareCompass,
   mdiSignal,
+  mdiSofaOutline,
   mdiStairs,
   mdiSync,
   mdiTuneVariant,

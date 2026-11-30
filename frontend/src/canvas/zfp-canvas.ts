@@ -18,7 +18,7 @@ import { MATERIALS } from "../materials";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
 import { buildingExtent, floorsOf, moveRoomLabel, updateBuilding } from "../project/ops";
-import type { Building, Floor, MaterialId, NetworkState, Opening, Project, Pt, Wall, ZDevice, ZLink } from "../types";
+import type { Building, Floor, ItemType, MaterialId, NetworkState, Opening, Project, Pt, Wall, ZDevice, ZLink } from "../types";
 import {
   deviceHealth,
   HEALTH_COLOR,
@@ -97,6 +97,7 @@ export class ZfpCanvas extends LitElement {
     t: { attribute: false },
     wallMaterial: { attribute: false },
     wallThickness: { attribute: false },
+    itemType: { attribute: false },
     gridSize: { attribute: false },
     highlight: { attribute: false },
     editHint: { attribute: false },
@@ -123,6 +124,7 @@ export class ZfpCanvas extends LitElement {
   declare t: Translate;
   declare wallMaterial: MaterialId;
   declare wallThickness: number;
+  declare itemType: ItemType;
   declare gridSize: number;
   declare highlight: string | null;
   /** user could edit but is in view mode: hint when they try to drag */
@@ -167,6 +169,7 @@ export class ZfpCanvas extends LitElement {
     this.t = (k: I18nKey) => k;
     this.wallMaterial = "brick";
     this.wallThickness = 0.15;
+    this.itemType = "chair";
     this.gridSize = 0.25;
     this.highlight = null;
     this.editHint = false;
@@ -520,6 +523,9 @@ export class ZfpCanvas extends LitElement {
       },
       get wallThickness() {
         return self.wallThickness;
+      },
+      get itemType() {
+        return self.itemType;
       },
       get gridSize() {
         return self.gridSize;
@@ -1454,6 +1460,12 @@ export class ZfpCanvas extends LitElement {
       .item-name {
         fill: currentColor;
         opacity: 0.75;
+        pointer-events: none;
+      }
+      .item-ghost {
+        fill: none;
+        stroke: var(--zfp-accent);
+        stroke-dasharray: 4 3;
         pointer-events: none;
       }
       .ghost-floor {
