@@ -2,6 +2,14 @@ import { add, bboxOf, clampWallHeight, dist, remapControl, roomPolyline, unionBB
 import { ITEM_CATALOG, isItemType, itemCorners } from "../items";
 import { isMaterialId } from "../materials";
 import { pruneSkylights } from "../roof";
+import {
+  clampTextSize,
+  cleanLabelText,
+  DEFAULT_TEXT_SIZE,
+  MAX_LABELS_PER_FLOOR,
+  textLabelCorners,
+  wrapLabelRotation,
+} from "../text-labels";
 import { DEFAULT_RF } from "../rf/model";
 import type {
   Building,
@@ -18,6 +26,7 @@ import type {
   Roof,
   RoofOpening,
   Room,
+  TextLabel,
   Wall,
 } from "../types";
 
@@ -146,6 +155,7 @@ export function floorExtent(p: Project, floor: Floor) {
     ...floor.walls.flatMap(wallPolyline),
     ...floor.rooms.flatMap(roomPolyline),
     ...(floor.items ?? []).flatMap(itemCorners),
+    ...(floor.labels ?? []).flatMap(textLabelCorners),
     ...Object.values(p.placements).filter((pl) => pl.floorId === floor.id),
   ]);
 }
@@ -291,6 +301,7 @@ export function duplicateFloor(p: Project, floorId: string): { project: Project;
         : {}),
     })),
     ...(src.items ? { items: src.items.map((it) => ({ ...it, id: newId() })) } : {}),
+    ...(src.labels ? { labels: src.labels.map((l) => ({ ...l, id: newId() })) } : {}),
   };
   return { project: { ...p, floors: sortFloors([...p.floors, copy]) }, floorId: copy.id };
 }
@@ -579,7 +590,7 @@ export function removeRoofOpening(p: Project, floorId: string, roomId: string, o
 }
 
 /**
- * `p` reduced to what the RF worker reads: furniture, backgrounds, ghost references,
+ * `p` reduced to what the RF worker reads: furniture, text labels, backgrounds, ghost references,
  * room labels, roofs and door sides are dropped so editing them doesn't trigger a recompute.
  * Wall heights are kept (half walls change attenuation). Returns `p` itself when there is
  * nothing to strip.
@@ -589,6 +600,7 @@ export function rfProject(p: Project): Project {
   const wallExtra = (w: Wall) => !!w.openings?.some((o) => o.flip !== undefined);
   const floorExtra = (f: Floor) =>
     f.items !== undefined ||
+    f.labels !== undefined ||
     f.background !== undefined ||
     f.ghostFloorId !== undefined ||
     f.rooms.some(roomExtra) ||
@@ -598,7 +610,7 @@ export function rfProject(p: Project): Project {
     ...p,
     floors: p.floors.map((f) => {
       if (!floorExtra(f)) return f;
-      const { items: _i, background: _b, ghostFloorId: _g, ...rest } = f;
+      const { items: _i, labels: _t, background: _b, ghostFloorId: _g, ...rest } = f;
       return {
         ...rest,
         walls: f.walls.map((w) =>
@@ -627,6 +639,51 @@ export function updateItem(p: Project, floorId: string, id: string, patch: Parti
   }));
 }
 
+// ---------- text labels ----------
+
+/** Adds a free text label. Text is trimmed and capped, size clamped, rotation wrapped;
+ * returns `p` itself when the text is empty, the floor is unknown or the position isn't finite. */
+export function addTextLabel(p: Project, floorId: string, label: Omit<TextLabel, "id"> & { id?: string }): Project {
+  const text = cleanLabelText(label.text);
+  if (!text || !getFloor(p, floorId) || !Number.isFinite(label.x) || !Number.isFinite(label.y)) return p;
+  const next: TextLabel = {
+    id: label.id ?? newId(),
+    text,
+    x: label.x,
+    y: label.y,
+    size: clampTextSize(label.size),
+    rotation: wrapLabelRotation(label.rotation),
+  };
+  return mapFloor(p, floorId, (f) => ({ ...f, labels: [...(f.labels ?? []), next] }));
+}
+
+/** Patches a text label (sanitized like `addTextLabel`; non-finite numbers are ignored).
+ * Text that trims to "" removes the label. Returns `p` itself when nothing changes. */
+export function updateTextLabel(p: Project, floorId: string, id: string, patch: Partial<Omit<TextLabel, "id">>): Project {
+  const cur = getFloor(p, floorId)?.labels?.find((l) => l.id === id);
+  if (!cur) return p;
+  if (patch.text !== undefined && !cleanLabelText(patch.text)) return removeItems(p, floorId, [id]);
+  const finite = (v: number | undefined): v is number => v !== undefined && Number.isFinite(v);
+  const next: TextLabel = {
+    ...cur,
+    ...(patch.text !== undefined ? { text: cleanLabelText(patch.text) } : {}),
+    ...(finite(patch.x) ? { x: patch.x } : {}),
+    ...(finite(patch.y) ? { y: patch.y } : {}),
+    ...(finite(patch.size) ? { size: clampTextSize(patch.size) } : {}),
+    ...(finite(patch.rotation) ? { rotation: wrapLabelRotation(patch.rotation) } : {}),
+  };
+  if (
+    next.text === cur.text &&
+    next.x === cur.x &&
+    next.y === cur.y &&
+    next.size === cur.size &&
+    next.rotation === cur.rotation
+  ) {
+    return p;
+  }
+  return mapFloor(p, floorId, (f) => ({ ...f, labels: (f.labels ?? []).map((l) => (l.id === id ? next : l)) }));
+}
+
 export function moveRoomLabel(p: Project, floorId: string, id: string, pos: Pt | undefined): Project {
   return mapFloor(p, floorId, (f) => ({
     ...f,
@@ -644,19 +701,21 @@ export function moveRoomLabel(p: Project, floorId: string, id: string, pos: Pt |
 export function removeItems(p: Project, floorId: string, ids: string[]): Project {
   const set = new Set(ids);
   return mapFloor(p, floorId, (f) => {
-    const { items: _drop, ...rest } = f;
+    const { items: _drop, labels: _dropLabels, ...rest } = f;
     const items = (f.items ?? []).filter((it) => !set.has(it.id));
+    const labels = (f.labels ?? []).filter((l) => !set.has(l.id));
     return {
       ...rest,
       walls: f.walls.filter((w) => !set.has(w.id)),
       rooms: f.rooms.filter((r) => !set.has(r.id)),
       ...(items.length ? { items } : {}),
+      ...(labels.length ? { labels } : {}),
     };
   });
 }
 
 /**
- * Translate walls/rooms/items by delta. Endpoints of other walls that coincide with a
+ * Translate walls/rooms/items/text labels by delta. Endpoints of other walls that coincide with a
  * moved wall's endpoint follow, so connected walls stretch instead of tearing.
  */
 export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt): Project {
@@ -687,6 +746,7 @@ export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt)
           : r,
       ),
       ...(f.items ? { items: f.items.map((it) => (set.has(it.id) ? { ...it, x: it.x + delta.x, y: it.y + delta.y } : it)) } : {}),
+      ...(f.labels ? { labels: f.labels.map((l) => (set.has(l.id) ? { ...l, x: l.x + delta.x, y: l.y + delta.y } : l)) } : {}),
     };
   });
 }
@@ -915,6 +975,22 @@ function normItem(raw: unknown): Item | null {
   };
 }
 
+function normTextLabel(raw: unknown): TextLabel | null {
+  const l = obj(raw);
+  const text = typeof l.text === "string" ? cleanLabelText(l.text) : "";
+  const x = num(l.x, NaN);
+  const y = num(l.y, NaN);
+  if (!text || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return {
+    id: str(l.id, newId()),
+    text,
+    x,
+    y,
+    size: clampTextSize(num(l.size, DEFAULT_TEXT_SIZE)),
+    rotation: wrapLabelRotation(num(l.rotation, 0)),
+  };
+}
+
 function normFloor(raw: unknown, index: number): Floor | null {
   const f = obj(raw);
   if (typeof f.id !== "string" || !f.id) return null;
@@ -936,6 +1012,15 @@ function normFloor(raw: unknown, index: number): Floor | null {
   if (typeof f.ghostFloorId === "string" && f.ghostFloorId) floor.ghostFloorId = f.ghostFloorId;
   const items = Array.isArray(f.items) ? f.items.map(normItem).filter((it): it is Item => !!it) : [];
   if (items.length) floor.items = items;
+  const labels: TextLabel[] = [];
+  if (Array.isArray(f.labels)) {
+    for (const rawLabel of f.labels) {
+      if (labels.length >= MAX_LABELS_PER_FLOOR) break;
+      const parsed = normTextLabel(rawLabel);
+      if (parsed) labels.push(parsed);
+    }
+  }
+  if (labels.length) floor.labels = labels;
   return floor;
 }
 
