@@ -1763,8 +1763,6 @@ export class ZigbeeFloorplanPanel extends LitElement {
          controls share the first row, notices and messages take the full width, zoom stays at the
          bottom-right so it doesn't move when a toast appears. */
       .narrow .overlay-grid {
-        /* the narrow tool rail floats over the plan's bottom edge */
-        padding-bottom: 84px;
         grid-template-columns: minmax(0, 1fr) auto;
         grid-template-rows: auto auto minmax(0, 1fr) auto auto;
         grid-template-areas:
@@ -1776,6 +1774,17 @@ export class ZigbeeFloorplanPanel extends LitElement {
       }
       .narrow .ov-scale {
         width: auto;
+      }
+      /* the narrow tool rail floats over the plan's bottom edge while editing */
+      .narrow .body.editing .overlay-grid {
+        padding-bottom: 84px;
+      }
+      /* the bottom sheet covers the plan: keep toasts and notices above it, hide zoom under it */
+      .narrow .body.with-drawer .overlay {
+        z-index: 9;
+      }
+      .narrow .body.with-drawer .ov-zoom {
+        visibility: hidden;
       }
       .narrow .ov-left.layers-open {
         min-width: 0;
