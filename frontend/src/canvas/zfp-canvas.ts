@@ -950,7 +950,7 @@ export class ZfpCanvas extends LitElement {
     const image = svg`<image href=${url} x=${imgX} y=${imgY} width=${w} height=${h}
       opacity=${bg.opacity} preserveAspectRatio="none"
       class=${this.tool === "image" && this.editable ? "bg editing" : "bg"}></image>`;
-    const clipped = crop
+    const clipped = crop && !(this.tool === "crop" && this.editable)
       ? svg`<defs><clipPath id=${clipId}><rect x=${bg.x} y=${bg.y} width=${visW} height=${visH}></rect></clipPath></defs>
         <g clip-path=${`url(#${clipId})`}>${image}</g>`
       : image;
@@ -1235,6 +1235,22 @@ export class ZfpCanvas extends LitElement {
       }
       .bg.editing {
         outline: 2px dashed var(--zfp-accent);
+      }
+      .crop-dim {
+        fill: rgba(0, 0, 0, 0.45);
+        pointer-events: none;
+      }
+      .crop-rect {
+        fill: none;
+        stroke: var(--zfp-accent);
+        stroke-width: 1.5px;
+        pointer-events: none;
+      }
+      .crop-handle {
+        fill: var(--zfp-surface);
+        stroke: var(--zfp-accent);
+        stroke-width: 2px;
+        pointer-events: none;
       }
       .fp-box {
         fill: color-mix(in srgb, var(--b) 4%, transparent);

@@ -15,6 +15,7 @@ export {
   mdiClose,
   mdiCloudUploadOutline,
   mdiContentCopy,
+  mdiCrop,
   mdiCrosshairsGps,
   mdiCursorDefaultOutline,
   mdiDeleteOutline,

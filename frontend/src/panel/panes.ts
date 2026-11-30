@@ -15,6 +15,7 @@ import {
   icon,
   mdiCloudUploadOutline,
   mdiDeleteOutline,
+  mdiCrop,
   mdiImageOutline,
   mdiLightbulbOnOutline,
   mdiMagnify,
@@ -57,7 +58,7 @@ export interface PaneContext {
   locateSuggestion(index: number): void;
   uploadImage(): void;
   removeImage(): void;
-  setTool(tool: "calibrate" | "image" | "select"): void;
+  setTool(tool: "calibrate" | "image" | "crop" | "select"): void;
   activeTool: string;
   deleteFloor(): void;
   duplicateFloor(): void;
@@ -456,6 +457,9 @@ export function renderFloorPane(ctx: PaneContext): TemplateResult {
                   <button class="btn small ${ctx.activeTool === "image" ? "primary" : ""}"
                     @click=${() => ctx.setTool(ctx.activeTool === "image" ? "select" : "image")}>
                     ${icon(mdiImageOutline, 16)} ${t("layers.background")} ↔</button>
+                  <button class="btn small ${ctx.activeTool === "crop" ? "primary" : ""}"
+                    @click=${() => ctx.setTool(ctx.activeTool === "crop" ? "select" : "crop")}>
+                    ${icon(mdiCrop, 16)} ${t("action.crop_image")}</button>
                   <button class="btn small" @click=${ctx.uploadImage}>${t("action.replace_image")}</button>
                   <button class="btn small danger" @click=${ctx.removeImage}>${t("action.remove")}</button>
                 </div>`

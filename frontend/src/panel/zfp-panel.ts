@@ -401,7 +401,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._site = false;
     this._selection = [];
     this._placing = null;
-    if (this._tool === "calibrate" || this._tool === "image") this._tool = "select";
+    if (this._tool === "calibrate" || this._tool === "image" || this._tool === "crop") this._tool = "select";
     if (this._tab === "buildings") this._tab = "floor";
     this.afterViewChange();
   }

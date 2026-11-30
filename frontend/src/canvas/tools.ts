@@ -8,6 +8,7 @@ import {
   moveVertex,
   placeDevice,
   removeItems,
+  setBackgroundCrop,
   unplaceDevice,
   updatePlacement,
   type VertexRef,
@@ -16,7 +17,7 @@ import type { Floor, MaterialId, Project, Pt } from "../types";
 import type { SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
 
-export type ToolId = "select" | "wall" | "room" | "calibrate" | "measure" | "pan" | "image";
+export type ToolId = "select" | "wall" | "room" | "calibrate" | "measure" | "pan" | "image" | "crop";
 
 export type Hit =
   | { kind: "device"; ieee: string }
@@ -671,6 +672,144 @@ export class ImageTool implements Tool {
   }
 }
 
+type CropRect = { x: number; y: number; w: number; h: number };
+type CropHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "move";
+
+export class CropTool implements Tool {
+  readonly id = "crop" as const;
+  private rect: CropRect | null = null;
+  private drag: { handle: CropHandle; start: Pt; origin: CropRect } | null = null;
+
+  private seed(host: ToolHost): CropRect | null {
+    const bg = host.floor.background;
+    if (!bg) return null;
+    return bg.crop ? { ...bg.crop } : { x: 0, y: 0, w: bg.width, h: bg.height };
+  }
+
+  cursor(): string {
+    return this.drag ? "grabbing" : "crosshair";
+  }
+
+  /** Pointer position in image-pixel space (world meters / bg.scale, relative to bg.x/y). */
+  private toImagePx(host: ToolHost, world: Pt): Pt {
+    const bg = host.floor.background!;
+    return { x: (world.x - bg.x) / bg.scale, y: (world.y - bg.y) / bg.scale };
+  }
+
+  down(ev: PointerEvent, host: ToolHost): void {
+    const bg = host.floor.background;
+    if (!bg) return;
+    if (!this.rect) this.rect = this.seed(host);
+    if (!this.rect) return;
+    const px = this.toImagePx(host, host.world(ev));
+    const tol = 10 / (host.vp.scale * bg.scale);
+    const r = this.rect;
+    const near = (a: number, b: number) => Math.abs(a - b) <= tol;
+    let handle: CropHandle = "move";
+    const onLeft = near(px.x, r.x);
+    const onRight = near(px.x, r.x + r.w);
+    const onTop = near(px.y, r.y);
+    const onBottom = near(px.y, r.y + r.h);
+    if (onLeft && onTop) handle = "nw";
+    else if (onRight && onTop) handle = "ne";
+    else if (onLeft && onBottom) handle = "sw";
+    else if (onRight && onBottom) handle = "se";
+    else if (onTop) handle = "n";
+    else if (onBottom) handle = "s";
+    else if (onLeft) handle = "w";
+    else if (onRight) handle = "e";
+    this.drag = { handle, start: px, origin: { ...r } };
+  }
+
+  private resized(px: Pt): CropRect | null {
+    if (!this.drag || !this.rect) return null;
+    const { handle, origin } = this.drag;
+    let { x, y, w, h } = origin;
+    const dx = px.x - this.drag.start.x;
+    const dy = px.y - this.drag.start.y;
+    if (handle === "move") return { x: origin.x + dx, y: origin.y + dy, w, h };
+    if (handle.includes("w")) {
+      x = origin.x + dx;
+      w = origin.w - dx;
+    }
+    if (handle.includes("e")) w = origin.w + dx;
+    if (handle.includes("n")) {
+      y = origin.y + dy;
+      h = origin.h - dy;
+    }
+    if (handle.includes("s")) h = origin.h + dy;
+    return { x, y, w, h };
+  }
+
+  move(ev: PointerEvent, host: ToolHost): void {
+    if (!this.drag) return;
+    const next = this.resized(this.toImagePx(host, host.world(ev)));
+    if (next && next.w > 1 && next.h > 1) this.rect = next;
+    host.redraw();
+  }
+
+  up(): void {
+    this.drag = null;
+  }
+
+  key(ev: KeyboardEvent, host: ToolHost): boolean {
+    if (ev.key === "Enter" && this.rect) {
+      this.commit(host);
+      return true;
+    }
+    if (ev.key === "Escape") {
+      this.rect = null;
+      host.redraw();
+      return true;
+    }
+    return false;
+  }
+
+  cancel(host: ToolHost): void {
+    this.drag = null;
+    this.rect = null;
+    host.redraw();
+  }
+
+  private commit(host: ToolHost): void {
+    const bg = host.floor.background;
+    if (!bg || !this.rect) return;
+    const x = Math.max(0, this.rect.x);
+    const y = Math.max(0, this.rect.y);
+    const clamped = { x, y, w: Math.min(bg.width - x, this.rect.w), h: Math.min(bg.height - y, this.rect.h) };
+    if (clamped.w <= 0 || clamped.h <= 0) return;
+    const full = clamped.x <= 0.5 && clamped.y <= 0.5 && clamped.w >= bg.width - 0.5 && clamped.h >= bg.height - 0.5;
+    host.commit((p) => setBackgroundCrop(p, host.floor.id, full ? undefined : clamped));
+    this.rect = null;
+  }
+
+  overlay(host: ToolHost) {
+    const bg = host.floor.background;
+    if (!bg) return nothing;
+    const r = this.rect ?? this.seed(host);
+    if (!r) return nothing;
+    const topLeft = host.toScreen({ x: bg.x + r.x * bg.scale, y: bg.y + r.y * bg.scale });
+    const w = r.w * bg.scale * host.vp.scale;
+    const h = r.h * bg.scale * host.vp.scale;
+    const handles: [number, number][] = [
+      [0, 0], [0.5, 0], [1, 0],
+      [0, 0.5], [1, 0.5],
+      [0, 1], [0.5, 1], [1, 1],
+    ];
+    return svg`
+      <mask id="zfp-crop-mask" maskUnits="userSpaceOnUse" x="-100000" y="-100000" width="200000" height="200000">
+        <rect x="-100000" y="-100000" width="200000" height="200000" fill="white"></rect>
+        <rect x=${topLeft.x} y=${topLeft.y} width=${w} height=${h} fill="black"></rect></mask>
+      <rect class="crop-dim" x="-100000" y="-100000" width="200000" height="200000" mask="url(#zfp-crop-mask)"></rect>
+      <rect class="crop-rect" x=${topLeft.x} y=${topLeft.y} width=${w} height=${h}></rect>
+      ${handles.map(
+        ([fx, fy]) => svg`<rect class="crop-handle"
+        x=${topLeft.x + w * fx - 5} y=${topLeft.y + h * fy - 5} width="10" height="10" rx="2"></rect>`,
+      )}
+    `;
+  }
+}
+
 export function createTool(id: ToolId): Tool {
   switch (id) {
     case "wall":
@@ -685,6 +824,8 @@ export function createTool(id: ToolId): Tool {
       return new PanTool();
     case "image":
       return new ImageTool();
+    case "crop":
+      return new CropTool();
     default:
       return new SelectTool();
   }
