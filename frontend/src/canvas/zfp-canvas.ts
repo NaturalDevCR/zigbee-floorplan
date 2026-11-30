@@ -13,7 +13,7 @@ import {
   wallSegmentsExcludingOpenings,
 } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
-import { ITEM_CATALOG, itemCorners } from "../items";
+import { ITEM_CATALOG, itemCorners, itemRotateHandle } from "../items";
 import { MATERIALS } from "../materials";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
@@ -614,6 +614,10 @@ export class ZfpCanvas extends LitElement {
       const i = room.points.findIndex((p) => dist(toScreen(this._vp, p), s) <= handleTol);
       if (i >= 0) return { kind: "vertex", ref: { kind: "room", id: room.id, index: i }, pt: room.points[i] };
     }
+    for (const it of f.items ?? []) {
+      if (!this.selection.includes(it.id)) continue;
+      if (dist(toScreen(this._vp, itemRotateHandle(it, this._vp.scale)), s) <= handleTol) return { kind: "rotate", id: it.id };
+    }
     if (this.doorHandlesShown) {
       for (const wall of f.walls) {
         for (const o of wall.openings ?? []) {
@@ -1116,10 +1120,19 @@ export class ZfpCanvas extends LitElement {
           return svg`<circle class="door-handle" cx=${s.x} cy=${s.y} r="4.5"></circle>`;
         }))
       : [];
-    return svg`${doors}${pts.map((p) => {
+    const vertexHandles = pts.map((p) => {
       const s = toScreen(this._vp, p);
       return svg`<rect class="handle" x=${s.x - 5} y=${s.y - 5} width="10" height="10" rx="2"></rect>`;
-    })}`;
+    });
+    const grips = (f.items ?? [])
+      .filter((it) => this.selection.includes(it.id))
+      .map((it) => {
+        const top = toScreen(this._vp, itemRotateHandle(it, this._vp.scale));
+        const edge = toScreen(this._vp, itemRotateHandle(it, Infinity));
+        return svg`<line class="rotate-stem" x1=${edge.x} y1=${edge.y} x2=${top.x} y2=${top.y}></line>
+          <circle class="handle rotate" cx=${top.x} cy=${top.y} r="6"></circle>`;
+      });
+    return svg`${doors}${vertexHandles}${grips}`;
   }
 
   private renderLinks(devices: Map<string, ZDevice>) {
@@ -1511,6 +1524,13 @@ export class ZfpCanvas extends LitElement {
         stroke: var(--zfp-accent);
         stroke-width: 2px;
         cursor: move;
+      }
+      .handle.rotate {
+        cursor: grab;
+      }
+      .rotate-stem {
+        stroke: var(--zfp-accent);
+        stroke-width: 1;
       }
       .link {
         stroke-linecap: round;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ITEM_CATALOG, isItemType, itemCorners } from "../src/items";
+import { ITEM_CATALOG, isItemType, itemCorners, itemRotateHandle } from "../src/items";
 import {
   addBuilding,
   addFloor,
@@ -66,5 +66,15 @@ describe("item ops", () => {
     const { project } = withFloor();
     const normalized = normalizeProject(JSON.parse(JSON.stringify(project)));
     expect(normalized.floors[0].items).toBeUndefined();
+  });
+});
+
+describe("itemRotateHandle", () => {
+  it("sits beyond the top edge, following rotation", () => {
+    const base = { id: "i", type: "chair" as const, name: "", x: 0, y: 0, width: 1, depth: 2, rotation: 0 };
+    expect(itemRotateHandle(base, 40)).toEqual({ x: 0, y: -1 - 22 / 40 });
+    const h = itemRotateHandle({ ...base, rotation: 90 }, 40);
+    expect(h.x).toBeCloseTo(1 + 22 / 40);
+    expect(h.y).toBeCloseTo(0);
   });
 });

@@ -13,11 +13,12 @@ import {
   removeItems,
   setBackgroundCrop,
   unplaceDevice,
+  updateItem,
   updateOpening,
   updatePlacement,
   type VertexRef,
 } from "../project/ops";
-import type { Floor, MaterialId, Project, Pt, Wall } from "../types";
+import type { Floor, Item, MaterialId, Project, Pt, Wall } from "../types";
 import type { SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
 
@@ -31,6 +32,7 @@ export type Hit =
   | { kind: "room"; id: string }
   | { kind: "label"; roomId: string }
   | { kind: "item"; id: string }
+  | { kind: "rotate"; id: string }
   | { kind: "building"; id: string; label: boolean };
 
 export const DEVICE_PREFIX = "dev:";
@@ -153,6 +155,13 @@ function openingOffset(floor: Floor, wallId: string, openingId: string, world: P
   return Math.min(hi, Math.max(lo, projectOnSegment(world, wall.a, wall.b).t));
 }
 
+/** Rotation (degrees, clockwise, 0 = handle straight up) that points an item's top at `world`; Shift-free drags snap to 15°. */
+function rotationToward(item: Item, world: Pt, free: boolean): number {
+  const deg = (Math.atan2(world.x - item.x, -(world.y - item.y)) * 180) / Math.PI;
+  const snapped = free ? deg : Math.round(deg / 15) * 15;
+  return ((snapped % 360) + 360) % 360;
+}
+
 // ---------- select ----------
 
 type Drag =
@@ -161,6 +170,7 @@ type Drag =
   | { kind: "device"; ieee: string; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "label"; roomId: string; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "opening"; wallId: string; openingId: string; startScreen: Pt; moved: boolean }
+  | { kind: "rotate"; id: string; startScreen: Pt; moved: boolean }
   | { kind: "marquee"; start: Pt; startScreen: Pt; current: Pt; additive: boolean };
 
 export class SelectTool implements Tool {
@@ -170,7 +180,7 @@ export class SelectTool implements Tool {
 
   cursor(): string {
     const kind = this.drag?.kind;
-    return kind === "move" || kind === "device" || kind === "opening" ? "grabbing" : "default";
+    return kind === "move" || kind === "device" || kind === "opening" || kind === "rotate" ? "grabbing" : "default";
   }
 
   down(ev: PointerEvent, host: ToolHost): void {
@@ -188,6 +198,10 @@ export class SelectTool implements Tool {
     }
     if (hit?.kind === "vertex") {
       this.drag = { kind: "vertex", ref: hit.ref, start: hit.pt, startScreen: screen, moved: false };
+      return;
+    }
+    if (hit?.kind === "rotate") {
+      this.drag = { kind: "rotate", id: hit.id, startScreen: screen, moved: false };
       return;
     }
     if (hit?.kind === "opening") {
@@ -251,6 +265,9 @@ export class SelectTool implements Tool {
     } else if (d.kind === "opening") {
       const offset = openingOffset(host.floor, d.wallId, d.openingId, world);
       if (offset !== null) host.setPreview(updateOpening(host.project, host.floor.id, d.wallId, d.openingId, { offset }));
+    } else if (d.kind === "rotate") {
+      const it = host.floor.items?.find((x) => x.id === d.id);
+      if (it) host.setPreview(updateItem(host.project, host.floor.id, d.id, { rotation: rotationToward(it, world, ev.shiftKey) }));
     }
   }
 
@@ -276,6 +293,11 @@ export class SelectTool implements Tool {
     }
     const world = host.world(ev);
     host.setPreview(null);
+    if (d.kind === "rotate") {
+      const it = host.floor.items?.find((x) => x.id === d.id);
+      if (it) host.commit((p) => updateItem(p, host.floor.id, d.id, { rotation: rotationToward(it, world, ev.shiftKey) }));
+      return;
+    }
     if (d.kind === "label") {
       const room = host.floor.rooms.find((r) => r.id === d.roomId);
       if (room) {
