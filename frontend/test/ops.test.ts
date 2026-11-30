@@ -32,6 +32,7 @@ import {
   setRoomEdgeCurve,
   setRoomRoof,
   setWallCurve,
+  setWallLength,
   unplaceDevice,
   updateFloor,
   updateOpening,
@@ -1116,5 +1117,56 @@ describe("roof", () => {
     expect("openings" in normalizeProject(raw).floors[0].rooms[0].roof!).toBe(false);
     raw.floors[0].rooms[0].roof.shape = "dome";
     expect(normalizeProject(raw).floors[0].rooms[0].roof).toBeUndefined();
+  });
+});
+
+describe("setWallLength", () => {
+  function withWalls(walls: { a: { x: number; y: number }; b: { x: number; y: number } }[]) {
+    const { project, floorId } = withFloor();
+    const res = addWalls(project, floorId, walls.map((w) => ({ ...w, thickness: 0.15, material: "brick" as const })));
+    return { project: res.project, floorId, ids: res.ids };
+  }
+
+  it("moves end b along the wall to the exact length", () => {
+    const { project, floorId, ids } = withWalls([{ a: p(0, 0), b: p(2.98, 0) }]);
+    const next = setWallLength(project, floorId, ids[0], 3);
+    expect(next.floors[0].walls[0].a).toEqual(p(0, 0));
+    expect(next.floors[0].walls[0].b).toEqual(p(3, 0));
+  });
+
+  it("keeps the direction of a diagonal wall", () => {
+    const { project, floorId, ids } = withWalls([{ a: p(1, 1), b: p(4, 5) }]);
+    expect(setWallLength(project, floorId, ids[0], 10).floors[0].walls[0].b).toEqual(p(7, 9));
+  });
+
+  it("walls attached at b follow; walls at a stay", () => {
+    const { project, floorId, ids } = withWalls([
+      { a: p(0, 0), b: p(2.98, 0) },
+      { a: p(2.98, 0), b: p(2.98, 2) },
+      { a: p(0, 2), b: p(0, 0) },
+    ]);
+    const walls = setWallLength(project, floorId, ids[0], 3).floors[0].walls;
+    expect(walls[1].a).toEqual(p(3, 0));
+    expect(walls[1].b).toEqual(p(2.98, 2));
+    expect(walls[2]).toEqual(project.floors[0].walls[2]);
+  });
+
+  it("refits doors, keeping their distance from a", () => {
+    const { project, floorId, ids } = withWalls([{ a: p(0, 0), b: p(5, 0) }]);
+    const { project: p1 } = addOpening(project, floorId, ids[0], 0.2);
+    const o = setWallLength(p1, floorId, ids[0], 4).floors[0].walls[0].openings!;
+    expect(o[0].offset).toBeCloseTo(0.25);
+  });
+
+  it("returns the same project for curved walls, unknown ids, unchanged or hostile lengths", () => {
+    const { project, floorId, ids } = withWalls([{ a: p(0, 0), b: p(4, 0) }]);
+    const curved = setWallCurve(project, floorId, ids[0], p(2, 2));
+    expect(setWallLength(curved, floorId, ids[0], 6)).toBe(curved);
+    expect(setWallLength(project, floorId, "nope", 6)).toBe(project);
+    expect(setWallLength(project, "nofloor", ids[0], 6)).toBe(project);
+    expect(setWallLength(project, floorId, ids[0], 4)).toBe(project);
+    for (const bad of [Number.NaN, Infinity, -Infinity, 0, -2, 0.001]) {
+      expect(setWallLength(project, floorId, ids[0], bad)).toBe(project);
+    }
   });
 });

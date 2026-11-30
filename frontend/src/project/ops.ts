@@ -27,6 +27,8 @@ const SAME_POINT = 1e-6;
 export const DEFAULT_DOOR_WIDTH = 0.9;
 /** meters; narrower openings are rejected */
 export const MIN_OPENING_WIDTH = 0.2;
+/** meters; shorter lengths typed into the inspector are ignored */
+export const MIN_WALL_LENGTH = 0.01;
 const MAX_OPENINGS_PER_WALL = 64;
 /** meters; cap on furniture width/depth when loading */
 const MAX_ITEM_SIZE = 100;
@@ -672,6 +674,23 @@ export function moveVertex(p: Project, floorId: string, ref: VertexRef, to: Pt):
         .filter((w) => dist(w.a, w.b) > SAME_POINT),
     };
   });
+}
+
+/**
+ * Give a straight wall an exact length by moving end `b` along the wall's direction. Walls attached
+ * at `b` follow (same rule as dragging that vertex) and doors are refitted. Curved walls, unknown
+ * ids, an unchanged length and non-finite or too-short lengths return `p` unchanged.
+ */
+export function setWallLength(p: Project, floorId: string, wallId: string, length: number): Project {
+  const wall = getFloor(p, floorId)?.walls.find((w) => w.id === wallId);
+  if (!wall || wall.curve || !Number.isFinite(length) || length < MIN_WALL_LENGTH) return p;
+  const current = dist(wall.a, wall.b);
+  if (current <= SAME_POINT || Math.abs(current - length) < SAME_POINT) return p;
+  const k = length / current;
+  // strip float noise so 2.98 → 3 m lands on exactly 3
+  const r = (v: number) => Math.round(v * 1e9) / 1e9 + 0;
+  const to = { x: r(wall.a.x + (wall.b.x - wall.a.x) * k), y: r(wall.a.y + (wall.b.y - wall.a.y) * k) };
+  return moveVertex(p, floorId, { kind: "wall", id: wallId, end: "b" }, to);
 }
 
 // ---------- devices & settings ----------

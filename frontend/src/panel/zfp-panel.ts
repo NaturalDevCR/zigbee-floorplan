@@ -35,6 +35,7 @@ import {
   updatePlacement,
   updateRoom,
   updateSettings,
+  setWallLength,
   updateWalls,
   rfProject,
 } from "../project/ops";
@@ -1139,6 +1140,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       activeTool: this._tool,
       edit: this.edit,
       editWalls: (ids, patch) => this.edit((p) => updateWalls(p, fid, ids, patch)),
+      setWallLength: (id, length) => this.edit((p) => setWallLength(p, fid, id, length)),
       editOpening: (wallId, openingId, patch) => this.edit((p) => updateOpening(p, fid, wallId, openingId, patch)),
       removeOpening: (wallId, openingId) => this.edit((p) => removeOpening(p, fid, wallId, openingId)),
       editRoom: (id, patch) => this.edit((p) => updateRoom(p, fid, id, patch)),

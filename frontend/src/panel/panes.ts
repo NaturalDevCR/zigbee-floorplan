@@ -1,13 +1,13 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { DEVICE_DRAG_TYPE } from "../canvas/zfp-canvas";
 import { DEVICE_PREFIX } from "../canvas/tools";
-import { polygonArea, polylineLength, roomPolyline, wallPolyline } from "../geometry";
+import { dist, polygonArea, polylineLength, roomPolyline, wallPolyline } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
 import { MATERIALS, SLAB_MATERIALS, WALL_MATERIALS, materialDb } from "../materials";
 import { BANDS } from "../rf/colormap";
 import type { RfResult } from "../rf/engine";
 import { txDefault } from "../rf/model";
-import { BUILDING_COLORS, floorsOf, MIN_OPENING_WIDTH } from "../project/ops";
+import { BUILDING_COLORS, floorsOf, MIN_OPENING_WIDTH, MIN_WALL_LENGTH } from "../project/ops";
 import { getTopology } from "../topology";
 import { ITEM_CATALOG } from "../items";
 import type {
@@ -62,6 +62,8 @@ export interface PaneContext {
   /** apply an edit (one undo step) */
   edit(fn: (p: Project) => Project): void;
   editWalls(ids: string[], patch: Partial<Wall>): void;
+  /** exact length for one straight wall (moves end b; attached walls follow) */
+  setWallLength(id: string, length: number): void;
   editOpening(wallId: string, openingId: string, patch: Partial<Omit<Opening, "id">>): void;
   removeOpening(wallId: string, openingId: string): void;
   editRoom(id: string, patch: Partial<Room>): void;
@@ -156,6 +158,7 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
     const thick = new Set(walls.map((w) => w.thickness));
     const mat = mats.size === 1 ? walls[0].material : "";
     const total = walls.reduce((s, w) => s + polylineLength(wallPolyline(w)), 0);
+    const straight = walls.length === 1 && !walls[0].curve ? walls[0] : null;
     parts.push(html`<section>
       <div class="section-title">${walls.length === 1 ? t("inspector.wall") : t("inspector.walls", { n: walls.length })}</div>
       <label class="field"
@@ -172,7 +175,14 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
           (v) => ctx.editWalls(walls.map((w) => w.id), { thickness: v }),
           { min: 0.02, step: 0.01, disabled: !ctx.canEdit, placeholder: "—" },
         )}
-        <label class="field"><span>${t("inspector.length")}</span><input type="text" readonly .value=${`${fmt(total)} m`} /></label>
+        ${straight
+          ? numberField(
+              t("inspector.length_m"),
+              Math.round(dist(straight.a, straight.b) * 1000) / 1000,
+              (v) => ctx.setWallLength(straight.id, v),
+              { min: MIN_WALL_LENGTH, step: 0.01, disabled: !ctx.canEdit },
+            )
+          : html`<label class="field"><span>${t("inspector.length")}</span><input type="text" readonly .value=${`${fmt(total)} m`} /></label>`}
       </div>
     </section>`);
   }
