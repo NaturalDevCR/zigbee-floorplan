@@ -226,3 +226,40 @@ describe("SelectTool curve handle", () => {
     expect(state.project.floors[0].rooms[0].curves).toBeUndefined();
   });
 });
+
+describe("SelectTool door flip", () => {
+  function withDoor(swing: "left" | "right" | "none" = "right") {
+    const { project, floorId, wallId } = withWall();
+    const { project: p1, id } = addOpening(project, floorId, wallId, 0.5, { swing });
+    return { project: p1, floorId, wallId, openingId: id! };
+  }
+  const dbl = (pt: Pt) => ({ clientX: pt.x * SCALE, clientY: pt.y * SCALE, button: 0, shiftKey: false }) as MouseEvent;
+
+  it("double-clicking a door handle flips its side in one undo step", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    const { host, state } = fakeHost(project, floorId, { kind: "opening", wallId, openingId });
+    const tool = new SelectTool();
+    // the browser sends down/up twice, then dblclick
+    for (let i = 0; i < 2; i++) {
+      tool.down(ev(p(2.5, 0)), host);
+      tool.up(ev(p(2.5, 0)), host);
+    }
+    tool.dblclick(dbl(p(2.5, 0)), host);
+    expect(state.commits).toBe(1);
+    expect(state.project.floors[0].walls[0].openings![0].flip).toBe(true);
+    tool.dblclick(dbl(p(2.5, 0)), host);
+    expect(state.commits).toBe(2);
+    expect("flip" in state.project.floors[0].walls[0].openings![0]).toBe(false);
+  });
+
+  it("does nothing for a plain opening or when no door handle is hit", () => {
+    const plain = withDoor("none");
+    const a = fakeHost(plain.project, plain.floorId, { kind: "opening", wallId: plain.wallId, openingId: plain.openingId });
+    new SelectTool().dblclick(dbl(p(2.5, 0)), a.host);
+    expect(a.state.commits).toBe(0);
+    const { project, floorId, wallId } = withDoor();
+    const b = fakeHost(project, floorId, { kind: "wall", id: wallId });
+    new SelectTool().dblclick(dbl(p(1, 0)), b.host);
+    expect(b.state.commits).toBe(0);
+  });
+});

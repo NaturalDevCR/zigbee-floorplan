@@ -25,6 +25,7 @@ import {
   addWalls,
   backgroundOrigin,
   DEFAULT_DOOR_WIDTH,
+  flipOpening,
   moveItems,
   moveRoomLabel,
   moveVertex,
@@ -464,6 +465,11 @@ export class SelectTool implements Tool {
       const pt = host.snapGrid(sub(world, d.offset), ev.shiftKey);
       host.commit((p) => updatePlacement(p, d.ieee, pt));
     }
+  }
+
+  dblclick(ev: MouseEvent, host: ToolHost): void {
+    const hit = host.hitTest(ev);
+    if (hit?.kind === "opening") host.commit((p) => flipOpening(p, host.floor.id, hit.wallId, hit.openingId));
   }
 
   key(ev: KeyboardEvent, host: ToolHost): boolean {
