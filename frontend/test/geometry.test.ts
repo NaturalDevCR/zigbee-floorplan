@@ -8,6 +8,7 @@ import {
   roomLabelAnchor,
   segIntersect,
   segIntersectPoint,
+  wallSegmentsExcludingOpenings,
 } from "../src/geometry";
 
 const p = (x: number, y: number) => ({ x, y });
@@ -81,5 +82,45 @@ describe("roomLabelAnchor", () => {
 
   it("applies the offset to both the room and a stored labelPos", () => {
     expect(roomLabelAnchor({ ...room, labelPos: p(2, 1) }, 40, p(10, 20))).toEqual(p(12, 21));
+  });
+});
+
+describe("wallSegmentsExcludingOpenings", () => {
+  const wall = { id: "w1", a: p(0, 0), b: p(10, 0), thickness: 0.1, material: "drywall" as const };
+
+  it("returns the whole wall when there are no openings", () => {
+    expect(wallSegmentsExcludingOpenings(wall)).toEqual([{ a: p(0, 0), b: p(10, 0) }]);
+  });
+
+  it("splits the wall into two segments around a single opening", () => {
+    const withOpening = { ...wall, openings: [{ id: "o1", offset: 0.5, width: 2, material: "wood" as const, swing: "right" as const }] };
+    const segs = wallSegmentsExcludingOpenings(withOpening);
+    expect(segs).toEqual([
+      { a: p(0, 0), b: p(4, 0) },
+      { a: p(6, 0), b: p(10, 0) },
+    ]);
+  });
+
+  it("handles an opening flush against one end (no segment on that side)", () => {
+    const withOpening = { ...wall, openings: [{ id: "o1", offset: 0.1, width: 2, material: "wood" as const, swing: "right" as const }] };
+    const segs = wallSegmentsExcludingOpenings(withOpening);
+    expect(segs).toEqual([{ a: p(2, 0), b: p(10, 0) }]);
+  });
+
+  it("handles multiple openings in any input order", () => {
+    const withOpenings = {
+      ...wall,
+      openings: [
+        { id: "o2", offset: 0.8, width: 1, material: "wood" as const, swing: "right" as const },
+        { id: "o1", offset: 0.2, width: 1, material: "wood" as const, swing: "right" as const },
+      ],
+    };
+    const round = (pt: { x: number; y: number }) => p(Math.round(pt.x * 1e9) / 1e9, Math.round(pt.y * 1e9) / 1e9);
+    const segs = wallSegmentsExcludingOpenings(withOpenings).map((s) => ({ a: round(s.a), b: round(s.b) }));
+    expect(segs).toEqual([
+      { a: p(0, 0), b: p(1.5, 0) },
+      { a: p(2.5, 0), b: p(7.5, 0) },
+      { a: p(8.5, 0), b: p(10, 0) },
+    ]);
   });
 });

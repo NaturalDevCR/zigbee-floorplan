@@ -1,4 +1,4 @@
-import type { Pt, Room } from "./types";
+import type { Pt, Room, Wall } from "./types";
 
 export interface BBox {
   minX: number;
@@ -102,6 +102,29 @@ export function polygonCentroid(poly: Pt[]): Pt {
     y += p.y;
   }
   return { x: x / poly.length, y: y / poly.length };
+}
+
+/** A wall's straight sub-segments that actually have material, with each door/
+ * window opening's span cut out. A wall with no openings returns itself whole. */
+export function wallSegmentsExcludingOpenings(wall: Wall): { a: Pt; b: Pt }[] {
+  const openings = wall.openings;
+  if (!openings?.length) return [{ a: wall.a, b: wall.b }];
+  const total = dist(wall.a, wall.b);
+  if (total <= EPS) return [{ a: wall.a, b: wall.b }];
+  const cuts = openings
+    .map((o): [number, number] => {
+      const halfT = o.width / 2 / total;
+      return [Math.max(0, o.offset - halfT), Math.min(1, o.offset + halfT)];
+    })
+    .sort((x, y) => x[0] - y[0]);
+  const segs: { a: Pt; b: Pt }[] = [];
+  let t = 0;
+  for (const [t0, t1] of cuts) {
+    if (t0 > t) segs.push({ a: lerp(wall.a, wall.b, t), b: lerp(wall.a, wall.b, t0) });
+    t = Math.max(t, t1);
+  }
+  if (t < 1) segs.push({ a: lerp(wall.a, wall.b, t), b: wall.b });
+  return segs;
 }
 
 /** Where a room's name/area label sits: the stored labelPos if it's inside the
