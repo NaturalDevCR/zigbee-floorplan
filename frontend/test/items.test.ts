@@ -62,6 +62,21 @@ describe("item ops", () => {
     expect(normalized.floors[0].items?.map((i) => i.id)).toEqual([id]);
   });
 
+  it("normalizeProject wraps item rotation into [0, 360)", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1 } = addItem(project, floorId, "bed", p(1, 1), "Bed");
+    const raw = JSON.parse(JSON.stringify(p1));
+    const rotation = (deg: number) => {
+      raw.floors[0].items[0].rotation = deg;
+      return normalizeProject(raw).floors[0].items![0].rotation;
+    };
+    expect(rotation(450)).toBe(90);
+    expect(rotation(-30)).toBe(330);
+    expect(rotation(360)).toBe(0);
+    expect(rotation(-720)).toBe(0);
+    expect(rotation(45)).toBe(45);
+  });
+
   it("leaves items absent for floors saved before items existed", () => {
     const { project } = withFloor();
     const normalized = normalizeProject(JSON.parse(JSON.stringify(project)));

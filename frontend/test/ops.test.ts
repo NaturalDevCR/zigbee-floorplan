@@ -986,6 +986,10 @@ describe("roof", () => {
     raw.floors[0].rooms[0].roof.openings = [{ id: "s", points: [p(1, 1), p(2, 1), p(2, 2)] }, { id: "bad", points: [{ x: "?" }] }];
     const n = normalizeProject(raw);
     expect(n.floors[0].rooms[0].roof).toEqual({ ...gable, highHeight: 2.4, openings: [{ id: "s", points: [p(1, 1), p(2, 1), p(2, 2)] }] });
+    for (const [deg, wrapped] of [[375, 15], [-90, 270], [360, 0], [-720, 0], [45, 45]]) {
+      raw.floors[0].rooms[0].roof.ridgeAngleDeg = deg;
+      expect(normalizeProject(raw).floors[0].rooms[0].roof?.ridgeAngleDeg).toBe(wrapped);
+    }
     raw.floors[0].rooms[0].roof.shape = "dome";
     expect(normalizeProject(raw).floors[0].rooms[0].roof).toBeUndefined();
   });

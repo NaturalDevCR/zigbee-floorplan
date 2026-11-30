@@ -29,8 +29,9 @@ export interface CardConfig {
   links?: "tree" | "all";
 }
 
-const ALL_LAYERS: CardLayer[] = ["heatmap", "links", "labels", "background", "suggestions"];
-export const DEFAULT_CARD_LAYERS: CardLayer[] = ["heatmap", "links", "labels", "background"];
+/** Layers the card can show; "ghost" is an editing aid and stays off. */
+export const ALL_CARD_LAYERS: CardLayer[] = ["heatmap", "links", "labels", "background", "suggestions", "roof"];
+export const DEFAULT_CARD_LAYERS: CardLayer[] = ["heatmap", "links", "labels", "background", "roof"];
 
 export class ZigbeeFloorplanCard extends LitElement {
   static properties = {
@@ -85,8 +86,8 @@ export class ZigbeeFloorplanCard extends LitElement {
     if (config.height !== undefined && (typeof config.height !== "number" || config.height < 150)) {
       throw new Error("height must be a number ≥ 150");
     }
-    if (config.layers && (!Array.isArray(config.layers) || config.layers.some((l) => !ALL_LAYERS.includes(l)))) {
-      throw new Error(`layers must be a list of: ${ALL_LAYERS.join(", ")}`);
+    if (config.layers && (!Array.isArray(config.layers) || config.layers.some((l) => !ALL_CARD_LAYERS.includes(l)))) {
+      throw new Error(`layers must be a list of: ${ALL_CARD_LAYERS.join(", ")}`);
     }
     if (config.links && config.links !== "tree" && config.links !== "all") throw new Error("links must be tree or all");
     this._config = config;
@@ -209,7 +210,7 @@ export class ZigbeeFloorplanCard extends LitElement {
 
   private layers(): Layers {
     const list = this._config?.layers ?? DEFAULT_CARD_LAYERS;
-    return Object.fromEntries(ALL_LAYERS.map((l) => [l, list.includes(l)])) as unknown as Layers;
+    return { ...Object.fromEntries(ALL_CARD_LAYERS.map((l) => [l, list.includes(l)])), ghost: false } as unknown as Layers;
   }
 
   protected render() {

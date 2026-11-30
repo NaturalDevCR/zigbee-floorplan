@@ -654,6 +654,7 @@ const num = (v: unknown, fallback: number): number =>
 const isPt = (v: unknown): v is Pt =>
   !!v && typeof v === "object" && Number.isFinite((v as Pt).x) && Number.isFinite((v as Pt).y) &&
   typeof (v as Pt).x === "number" && typeof (v as Pt).y === "number";
+const wrapDeg = (v: number) => ((v % 360) + 360) % 360;
 const str = (v: unknown, fallback: string) => (typeof v === "string" && v ? v : fallback);
 const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -702,7 +703,7 @@ function normRoof(raw: unknown): Roof | undefined {
     shape: r.shape,
     lowHeight,
     highHeight: Math.max(lowHeight, num(r.highHeight, lowHeight)),
-    ridgeAngleDeg: num(r.ridgeAngleDeg, 0),
+    ridgeAngleDeg: wrapDeg(num(r.ridgeAngleDeg, 0)),
   };
   if (Array.isArray(r.openings)) {
     roof.openings = r.openings
@@ -781,7 +782,7 @@ function normItem(raw: unknown): Item | null {
     y,
     width: Math.max(0.1, num(it.width, def.width)),
     depth: Math.max(0.1, num(it.depth, def.depth)),
-    rotation: num(it.rotation, 0),
+    rotation: wrapDeg(num(it.rotation, 0)),
   };
 }
 
