@@ -960,7 +960,6 @@ export class ZfpCanvas extends LitElement {
     ev.preventDefault();
     if (!this.placeAtView(ieee, this.eventWorld(ev))) return;
     this.emit("zfp-placed", { ieee });
-    this.emit("zfp-select", { ids: [DEVICE_PREFIX + ieee] });
   };
 
   // ---------- render ----------
