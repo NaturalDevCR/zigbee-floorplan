@@ -797,6 +797,10 @@ export class RoomTool implements Tool {
         this.create(host, face);
         return;
       }
+      this.pts = [];
+      this.before = [];
+      host.redraw();
+      return;
     }
     this.close(host);
   }

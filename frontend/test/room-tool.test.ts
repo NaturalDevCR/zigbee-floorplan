@@ -124,6 +124,15 @@ describe("RoomTool on wall-enclosed regions", () => {
     expect(state.commits).toBe(0);
   });
 
+  it("double-click on empty ground leaves no stray outline", () => {
+    const { project, floorId } = walledFloor();
+    const { host } = fakeHost(project, floorId);
+    const tool = new RoomTool();
+    doubleClick(tool, host, p(20, 20));
+    tool.move(ev(p(6, 1.5)), host);
+    expect(tool.hoveredFace).not.toBeNull();
+  });
+
   it("mid-drawing, double-click still closes the drawn outline", () => {
     const { project, floorId } = walledFloor();
     const { host, state } = fakeHost(project, floorId);
