@@ -39,6 +39,7 @@ import {
   updateWalls,
   rfProject,
   addItem,
+  backgroundOrigin,
 } from "../src/project/ops";
 import type { Project } from "../src/types";
 
@@ -357,6 +358,19 @@ describe("background crop", () => {
     expect(cropped.floors[0].background?.crop).toEqual({ x: 10, y: 20, w: 300, h: 200 });
     const cleared = setBackgroundCrop(cropped, floorId, undefined);
     expect(cleared.floors[0].background?.crop).toBeUndefined();
+  });
+
+  it("backgroundOrigin is the world position of the full image's top-left pixel", () => {
+    const { project, floorId } = withBackground();
+    const moved = setBackground(project, floorId, { ...project.floors[0].background!, x: 3, y: 4 });
+    expect(backgroundOrigin(moved.floors[0].background!)).toEqual({ x: 3, y: 4 });
+    const cropped = setBackgroundCrop(moved, floorId, { x: 100, y: 200, w: 300, h: 200 });
+    const bg = cropped.floors[0].background!;
+    expect(bg.x).toBeCloseTo(4);
+    expect(bg.y).toBeCloseTo(6);
+    const o = backgroundOrigin(bg);
+    expect(o.x).toBeCloseTo(3);
+    expect(o.y).toBeCloseTo(4);
   });
 
   it("round-trips crop through normalizeProject", () => {

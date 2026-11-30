@@ -22,6 +22,7 @@ import {
   addRoofOpening,
   addRoom,
   addWalls,
+  backgroundOrigin,
   DEFAULT_DOOR_WIDTH,
   moveItems,
   moveRoomLabel,
@@ -1093,8 +1094,7 @@ export class CropTool implements Tool {
 
   /** World position of the image's top-left pixel (bg.x/y is the top-left of the cropped area). */
   private imageOrigin(host: ToolHost): Pt {
-    const bg = host.floor.background!;
-    return { x: bg.x - (bg.crop?.x ?? 0) * bg.scale, y: bg.y - (bg.crop?.y ?? 0) * bg.scale };
+    return backgroundOrigin(host.floor.background!);
   }
 
   /** Pointer position in image-pixel space. */

@@ -297,15 +297,19 @@ export function setBackground(p: Project, floorId: string, bg: FloorBackground |
   });
 }
 
+/** World position of the full image's top-left pixel (bg.x/y is the top-left of the cropped area). */
+export function backgroundOrigin(bg: FloorBackground): Pt {
+  return { x: bg.x - (bg.crop?.x ?? 0) * bg.scale, y: bg.y - (bg.crop?.y ?? 0) * bg.scale };
+}
+
 export function setBackgroundCrop(p: Project, floorId: string, crop: FloorBackground["crop"] | undefined): Project {
   return mapFloor(p, floorId, (f) => {
     if (!f.background) return f;
     const background = { ...f.background };
     const s = background.scale;
-    const originX = background.x - (background.crop?.x ?? 0) * s;
-    const originY = background.y - (background.crop?.y ?? 0) * s;
-    background.x = originX + (crop?.x ?? 0) * s;
-    background.y = originY + (crop?.y ?? 0) * s;
+    const origin = backgroundOrigin(background);
+    background.x = origin.x + (crop?.x ?? 0) * s;
+    background.y = origin.y + (crop?.y ?? 0) * s;
     if (crop) background.crop = { ...crop };
     else delete background.crop;
     return { ...f, background };

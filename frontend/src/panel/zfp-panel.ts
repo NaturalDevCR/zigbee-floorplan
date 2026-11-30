@@ -12,6 +12,7 @@ import { WALL_MATERIALS, materialDb } from "../materials";
 import {
   addBuilding,
   addFloor,
+  backgroundOrigin,
   duplicateFloor,
   floorsAtLevel,
   floorsOf,
@@ -568,13 +569,14 @@ export class ZigbeeFloorplanPanel extends LitElement {
         const imageId = await this.ctrl!.api.uploadImage(img.blob, img.name);
         const existing = floor.background;
         const scale = existing ? (existing.width * existing.scale) / img.width : 15 / img.width;
+        const origin = existing ? backgroundOrigin(existing) : { x: 0, y: 0 };
         this.edit((p) =>
           setBackground(p, floor.id, {
             imageId,
             width: img.width,
             height: img.height,
-            x: existing?.x ?? 0,
-            y: existing?.y ?? 0,
+            x: origin.x,
+            y: origin.y,
             scale,
             rotation: 0,
             opacity: existing?.opacity ?? 0.55,
