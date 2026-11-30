@@ -1,6 +1,7 @@
+import { wallPolyline, wallSegmentsExcludingOpenings } from "../geometry";
 import { materialDb } from "../materials";
 import { WallGrid } from "../spatial-grid";
-import type { Calibration, DeviceType, Floor, Project, Pt, RfSettings } from "../types";
+import type { Calibration, DeviceType, Floor, Project, Pt, RfSettings, Wall } from "../types";
 
 export const DEFAULT_RF: RfSettings = {
   pathLossExponent: 2.2,
@@ -58,9 +59,24 @@ function toSite(floor: Floor, o: Pt): Floor {
   if (!o.x && !o.y) return floor;
   return {
     ...floor,
-    walls: floor.walls.map((w) => ({ ...w, a: shift(w.a, o), b: shift(w.b, o) })),
-    rooms: floor.rooms.map((r) => ({ ...r, points: r.points.map((pt) => shift(pt, o)) })),
+    walls: floor.walls.map((w) => ({ ...w, a: shift(w.a, o), b: shift(w.b, o), ...(w.curve ? { curve: shift(w.curve, o) } : {}) })),
+    rooms: floor.rooms.map((r) => ({
+      ...r,
+      points: r.points.map((pt) => shift(pt, o)),
+      ...(r.curves ? { curves: r.curves.map((c) => (c ? shift(c, o) : null)) } : {}),
+    })),
   };
+}
+
+/** Straight pieces of a wall that carry material: curved walls are sampled, door spans are cut out. */
+function rfSegments(w: Wall): Wall[] {
+  if (w.curve) {
+    const pts = wallPolyline(w);
+    const out: Wall[] = [];
+    for (let i = 0; i < pts.length - 1; i++) out.push({ ...w, a: pts[i], b: pts[i + 1] });
+    return out;
+  }
+  return wallSegmentsExcludingOpenings(w).map((seg) => ({ ...w, ...seg }));
 }
 
 /**
@@ -91,7 +107,13 @@ export class RfScene {
       const offset = offsets.get(buildingId) ?? { x: 0, y: 0 };
       stack.forEach((raw, order) => {
         const floor = toSite(raw, offset);
-        this.floors.set(raw.id, { floor, order, grid: new WallGrid(floor.walls, 1), buildingId, offset });
+        this.floors.set(raw.id, {
+          floor,
+          order,
+          grid: new WallGrid(floor.walls.flatMap(rfSegments), 1),
+          buildingId,
+          offset,
+        });
       });
     }
     for (const [ieee, pl] of Object.entries(project.placements)) {

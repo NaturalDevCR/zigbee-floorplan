@@ -22,12 +22,67 @@ export interface Wall {
   b: Pt;
   thickness: number;
   material: MaterialId;
+  openings?: Opening[];
+  /** quadratic Bézier control point (world coords); absent = straight */
+  curve?: Pt;
+}
+
+export interface Opening {
+  id: string;
+  /** 0..1 fraction of the wall's length, from a to b */
+  offset: number;
+  /** meters */
+  width: number;
+  material: MaterialId;
+  swing: "left" | "right" | "none";
+}
+
+export type RoofShape = "flat" | "shed" | "gable";
+
+/** A skylight drawn on the plan; documentation only. */
+export interface RoofOpening {
+  id: string;
+  points: Pt[];
+}
+
+/** Ceiling description for the 2D plan; never used by the RF model. */
+export interface Roof {
+  shape: RoofShape;
+  /** meters, at the eave(s) — also the flat height */
+  lowHeight: number;
+  /** meters, at the ridge / high edge */
+  highHeight: number;
+  /** direction of the ridge line, degrees, 0 = along +x */
+  ridgeAngleDeg: number;
+  openings?: RoofOpening[];
 }
 
 export interface Room {
   id: string;
   name: string;
   points: Pt[];
+  /** world coords; absent = auto-placed near the top-left corner */
+  labelPos?: Pt;
+  /** curves[i] bows the edge points[i] → points[(i + 1) % n]; null = straight */
+  curves?: (Pt | null)[];
+  roof?: Roof;
+}
+
+export type ItemType = "chair" | "table" | "sofa" | "bed" | "firepit" | "generic";
+
+/** A piece of furniture: an oriented rectangle centered on (x, y). */
+export interface Item {
+  id: string;
+  type: ItemType;
+  name: string;
+  x: number;
+  y: number;
+  /** meters, along the item's own x axis */
+  width: number;
+  /** meters, along the item's own y axis */
+  depth: number;
+  /** degrees, clockwise (SVG convention) */
+  rotation: number;
 }
 
 export interface FloorBackground {
@@ -42,6 +97,8 @@ export interface FloorBackground {
   rotation: number;
   opacity: number;
   visible: boolean;
+  /** image-pixel-space crop rect; absent = full image */
+  crop?: { x: number; y: number; w: number; h: number };
 }
 
 /** A building or zone; its floors use local coordinates offset by (x, y) on the site. */
@@ -66,6 +123,9 @@ export interface Floor {
   walls: Wall[];
   rooms: Room[];
   background?: FloorBackground;
+  /** another floor's id, shown as a dim alignment reference; never rendered interactively */
+  ghostFloorId?: string;
+  items?: Item[];
 }
 
 export interface Placement {

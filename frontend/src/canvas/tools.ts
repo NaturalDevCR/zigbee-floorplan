@@ -1,27 +1,75 @@
 import { nothing, svg, type SVGTemplateResult } from "lit";
-import { dist, polygonArea, sub } from "../geometry";
 import {
+  add,
+  controlFromMidpoint,
+  curveMidpoint,
+  dist,
+  distToSegment,
+  lerp,
+  pointInPolygon,
+  polygonArea,
+  polygonCentroid,
+  projectOnSegment,
+  roomLabelAnchor,
+  roomPolyline,
+  sub,
+  wallPolyline,
+} from "../geometry";
+import { ITEM_CATALOG, itemCorners } from "../items";
+import {
+  addItem,
+  addOpening,
+  addRoofOpening,
   addRoom,
   addWalls,
+  backgroundOrigin,
+  DEFAULT_DOOR_WIDTH,
   moveItems,
+  moveRoomLabel,
   moveVertex,
   placeDevice,
   removeItems,
+  setBackgroundCrop,
+  setRoomEdgeCurve,
+  setRoomRoof,
+  setWallCurve,
   unplaceDevice,
+  updateItem,
+  updateOpening,
   updatePlacement,
   type VertexRef,
 } from "../project/ops";
-import type { Floor, MaterialId, Project, Pt } from "../types";
+import { rectFitsOutline } from "../roof";
+import type { Floor, Item, ItemType, MaterialId, Project, Pt, Room, Wall } from "../types";
 import type { SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
 
-export type ToolId = "select" | "wall" | "room" | "calibrate" | "measure" | "pan" | "image";
+export type ToolId =
+  | "select"
+  | "wall"
+  | "room"
+  | "calibrate"
+  | "measure"
+  | "pan"
+  | "image"
+  | "crop"
+  | "door"
+  | "item"
+  | "skylight";
+
+export type CurveRef = { kind: "wall"; id: string } | { kind: "room"; id: string; edge: number };
 
 export type Hit =
   | { kind: "device"; ieee: string }
   | { kind: "vertex"; ref: VertexRef; pt: Pt }
+  | { kind: "curve"; ref: CurveRef }
   | { kind: "wall"; id: string }
+  | { kind: "opening"; wallId: string; openingId: string }
   | { kind: "room"; id: string }
+  | { kind: "label"; roomId: string }
+  | { kind: "item"; id: string }
+  | { kind: "rotate"; id: string }
+  | { kind: "ridge"; roomId: string }
   | { kind: "building"; id: string; label: boolean };
 
 export const DEVICE_PREFIX = "dev:";
@@ -33,6 +81,7 @@ export interface ToolHost {
   readonly selection: string[];
   readonly wallMaterial: MaterialId;
   readonly wallThickness: number;
+  readonly itemType: ItemType;
   readonly gridSize: number;
   world(ev: PointerEvent | MouseEvent): Pt;
   toScreen(p: Pt): Pt;
@@ -96,12 +145,125 @@ function rubber(host: ToolHost, a: Pt, b: Pt, cls = "rubber"): SVGTemplateResult
   return svg`<line class=${cls} x1=${sa.x} y1=${sa.y} x2=${sb.x} y2=${sb.y}></line>`;
 }
 
+/** Nearest point on a polygon's boundary to p. */
+function clampToPolygon(p: Pt, poly: Pt[]): Pt {
+  let best = poly[0];
+  let bestD = Infinity;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const c = projectOnSegment(p, poly[j], poly[i]);
+    const d = dist(c, p);
+    if (d < bestD) {
+      bestD = d;
+      best = c;
+    }
+  }
+  return best;
+}
+
+export function labelTarget(world: Pt, poly: Pt[], scale: number): Pt {
+  if (pointInPolygon(world, poly)) return world;
+  const edge = clampToPolygon(world, poly);
+  const centroid = polygonCentroid(poly);
+  const toCentroid = sub(centroid, edge);
+  const len = Math.hypot(toCentroid.x, toCentroid.y);
+  if (len === 0) return centroid;
+  const step = Math.min(10 / scale, len);
+  const inner = add(edge, { x: (toCentroid.x / len) * step, y: (toCentroid.y / len) * step });
+  return pointInPolygon(inner, poly) ? inner : centroid;
+}
+
+/** Offset along its wall that a dragged opening lands on, kept clear of the wall's
+ * ends and stopped against the neighbouring openings on either side. */
+function openingOffset(floor: Floor, wallId: string, openingId: string, world: Pt): number | null {
+  const wall = floor.walls.find((w) => w.id === wallId);
+  const opening = wall?.openings?.find((o) => o.id === openingId);
+  if (!wall || !opening) return null;
+  const length = dist(wall.a, wall.b);
+  if (length <= 0) return null;
+  const halfT = opening.width / 2 / length;
+  let lo = halfT;
+  let hi = 1 - halfT;
+  for (const o of wall.openings!) {
+    if (o.id === openingId) continue;
+    const gap = o.width / 2 / length + halfT + 1e-9;
+    if (o.offset < opening.offset) lo = Math.max(lo, o.offset + gap);
+    else hi = Math.min(hi, o.offset - gap);
+  }
+  if (lo > hi) return null;
+  return Math.min(hi, Math.max(lo, projectOnSegment(world, wall.a, wall.b).t));
+}
+
+/** Rotation (degrees, clockwise, 0 = handle straight up) that points an item's top at `world`; Shift-free drags snap to 15°. */
+function rotationToward(item: Item, world: Pt, free: boolean): number {
+  const deg = (Math.atan2(world.x - item.x, -(world.y - item.y)) * 180) / Math.PI;
+  const snapped = free ? deg : Math.round(deg / 15) * 15;
+  return ((snapped % 360) + 360) % 360;
+}
+
+/** Endpoints and current control point of the edge a curve handle belongs to. */
+export function curveEdge(floor: Floor, ref: CurveRef): { a: Pt; b: Pt; control: Pt | null } | null {
+  if (ref.kind === "wall") {
+    const w = floor.walls.find((x) => x.id === ref.id);
+    return w ? { a: w.a, b: w.b, control: w.curve ?? null } : null;
+  }
+  const r = floor.rooms.find((x) => x.id === ref.id);
+  if (!r) return null;
+  return { a: r.points[ref.edge], b: r.points[(ref.edge + 1) % r.points.length], control: r.curves?.[ref.edge] ?? null };
+}
+
+/** Where a curve handle is drawn: on the curve at t=½, or the chord midpoint when straight. */
+export function curveHandlePos(e: { a: Pt; b: Pt; control: Pt | null }): Pt {
+  return e.control ? curveMidpoint(e.a, e.b, e.control) : lerp(e.a, e.b, 0.5);
+}
+
+/** Apply a dragged handle position: straighten when dropped within `tol` of the chord. */
+export function applyCurveHandle(p: Project, floorId: string, ref: CurveRef, e: { a: Pt; b: Pt }, at: Pt, tol: number): Project {
+  const control = distToSegment(at, e.a, e.b) <= tol ? undefined : controlFromMidpoint(e.a, e.b, at);
+  return ref.kind === "wall"
+    ? setWallCurve(p, floorId, ref.id, control)
+    : setRoomEdgeCurve(p, floorId, ref.id, ref.edge, control);
+}
+
+const RIDGE_HANDLE_PX = 22;
+
+/** Ridge-direction handle of a sloped roof: on the line from the room's centroid along the ridge,
+ * `RIDGE_HANDLE_PX` screen pixels beyond the outline (pass Infinity for the outline point itself). */
+export function ridgeHandle(room: Room, scale: number): Pt | null {
+  if (!room.roof || room.roof.shape === "flat") return null;
+  const poly = roomPolyline(room);
+  const c = polygonCentroid(poly);
+  const a = (room.roof.ridgeAngleDeg * Math.PI) / 180;
+  const u = { x: Math.cos(a), y: Math.sin(a) };
+  const reach = Math.max(...poly.map((pt) => (pt.x - c.x) * u.x + (pt.y - c.y) * u.y)) + RIDGE_HANDLE_PX / scale;
+  return { x: c.x + u.x * reach, y: c.y + u.y * reach };
+}
+
+/** Ridge angle (degrees, 0 = +x) pointing from the room's centroid at `world`; Shift-free drags snap to 15°. */
+function ridgeAngleToward(room: Room, world: Pt, free: boolean): number {
+  const c = polygonCentroid(roomPolyline(room));
+  const deg = (Math.atan2(world.y - c.y, world.x - c.x) * 180) / Math.PI;
+  const snapped = free ? deg : Math.round(deg / 15) * 15;
+  return ((snapped % 360) + 360) % 360;
+}
+
+/** `p` with the room's ridge turned toward `world`, or `p` unchanged when the room has no roof. */
+function aimRidge(p: Project, floor: Floor, roomId: string, world: Pt, free: boolean): Project {
+  const room = floor.rooms.find((r) => r.id === roomId);
+  if (!room?.roof) return p;
+  return setRoomRoof(p, floor.id, roomId, { ...room.roof, ridgeAngleDeg: ridgeAngleToward(room, world, free) });
+}
+
 // ---------- select ----------
 
 type Drag =
   | { kind: "move"; ids: string[]; start: Pt; startScreen: Pt; moved: boolean; anchor: Pt }
   | { kind: "vertex"; ref: VertexRef; start: Pt; startScreen: Pt; moved: boolean }
   | { kind: "device"; ieee: string; startScreen: Pt; moved: boolean; offset: Pt }
+  | { kind: "label"; roomId: string; startScreen: Pt; moved: boolean; offset: Pt }
+  | { kind: "opening"; wallId: string; openingId: string; startScreen: Pt; moved: boolean }
+  | { kind: "rotate"; id: string; startScreen: Pt; moved: boolean }
+  | { kind: "curve"; ref: CurveRef; startScreen: Pt; moved: boolean; offset: Pt }
+  | { kind: "ridge"; roomId: string; startScreen: Pt; moved: boolean }
   | { kind: "marquee"; start: Pt; startScreen: Pt; current: Pt; additive: boolean };
 
 export class SelectTool implements Tool {
@@ -110,7 +272,10 @@ export class SelectTool implements Tool {
   private snap: SnapResult | null = null;
 
   cursor(): string {
-    return this.drag?.kind === "move" || this.drag?.kind === "device" ? "grabbing" : "default";
+    const kind = this.drag?.kind;
+    return kind === "move" || kind === "device" || kind === "opening" || kind === "rotate" || kind === "curve" || kind === "ridge"
+      ? "grabbing"
+      : "default";
   }
 
   down(ev: PointerEvent, host: ToolHost): void {
@@ -130,7 +295,32 @@ export class SelectTool implements Tool {
       this.drag = { kind: "vertex", ref: hit.ref, start: hit.pt, startScreen: screen, moved: false };
       return;
     }
-    if (hit?.kind === "wall" || hit?.kind === "room") {
+    if (hit?.kind === "curve") {
+      const e = curveEdge(host.floor, hit.ref);
+      const offset = e ? sub(curveHandlePos(e), world) : { x: 0, y: 0 };
+      this.drag = { kind: "curve", ref: hit.ref, startScreen: screen, moved: false, offset };
+      return;
+    }
+    if (hit?.kind === "ridge") {
+      this.drag = { kind: "ridge", roomId: hit.roomId, startScreen: screen, moved: false };
+      return;
+    }
+    if (hit?.kind === "rotate") {
+      this.drag = { kind: "rotate", id: hit.id, startScreen: screen, moved: false };
+      return;
+    }
+    if (hit?.kind === "opening") {
+      this.drag = { kind: "opening", wallId: hit.wallId, openingId: hit.openingId, startScreen: screen, moved: false };
+      return;
+    }
+    if (hit?.kind === "label") {
+      if (!sel.includes(hit.roomId)) host.select([hit.roomId]);
+      const room = host.floor.rooms.find((r) => r.id === hit.roomId);
+      const anchor = room ? roomLabelAnchor(room, host.vp.scale) : world;
+      this.drag = { kind: "label", roomId: hit.roomId, startScreen: screen, moved: false, offset: sub(anchor, world) };
+      return;
+    }
+    if (hit?.kind === "wall" || hit?.kind === "room" || hit?.kind === "item") {
       let ids = sel;
       if (ev.shiftKey) {
         ids = sel.includes(hit.id) ? sel.filter((s) => s !== hit.id) : [...sel, hit.id];
@@ -174,6 +364,20 @@ export class SelectTool implements Tool {
       const raw = sub(world, d.offset);
       const pt = ev.shiftKey ? raw : { x: Math.round(raw.x * 20) / 20, y: Math.round(raw.y * 20) / 20 };
       host.setPreview(updatePlacement(host.project, d.ieee, pt));
+    } else if (d.kind === "label") {
+      const room = host.floor.rooms.find((r) => r.id === d.roomId);
+      if (room) host.setPreview(moveRoomLabel(host.project, host.floor.id, d.roomId, labelTarget(add(world, d.offset), roomPolyline(room), host.vp.scale)));
+    } else if (d.kind === "opening") {
+      const offset = openingOffset(host.floor, d.wallId, d.openingId, world);
+      if (offset !== null) host.setPreview(updateOpening(host.project, host.floor.id, d.wallId, d.openingId, { offset }));
+    } else if (d.kind === "rotate") {
+      const it = host.floor.items?.find((x) => x.id === d.id);
+      if (it) host.setPreview(updateItem(host.project, host.floor.id, d.id, { rotation: rotationToward(it, world, ev.shiftKey) }));
+    } else if (d.kind === "curve") {
+      const e = curveEdge(host.floor, d.ref);
+      if (e) host.setPreview(applyCurveHandle(host.project, host.floor.id, d.ref, e, add(world, d.offset), 8 / host.vp.scale));
+    } else if (d.kind === "ridge") {
+      host.setPreview(aimRidge(host.project, host.floor, d.roomId, world, ev.shiftKey));
     }
   }
 
@@ -194,10 +398,38 @@ export class SelectTool implements Tool {
     }
     if (!d.moved) {
       if (d.kind === "device") host.emit("zfp-device-click", { ieee: d.ieee });
+      else if (d.kind === "opening" && !host.selection.includes(d.wallId)) host.select([d.wallId]);
       return;
     }
     const world = host.world(ev);
     host.setPreview(null);
+    if (d.kind === "curve") {
+      const e = curveEdge(host.floor, d.ref);
+      if (e) host.commit((p) => applyCurveHandle(p, host.floor.id, d.ref, e, add(world, d.offset), 8 / host.vp.scale));
+      return;
+    }
+    if (d.kind === "ridge") {
+      host.commit((p) => aimRidge(p, host.floor, d.roomId, world, ev.shiftKey));
+      return;
+    }
+    if (d.kind === "rotate") {
+      const it = host.floor.items?.find((x) => x.id === d.id);
+      if (it) host.commit((p) => updateItem(p, host.floor.id, d.id, { rotation: rotationToward(it, world, ev.shiftKey) }));
+      return;
+    }
+    if (d.kind === "label") {
+      const room = host.floor.rooms.find((r) => r.id === d.roomId);
+      if (room) {
+        const target = labelTarget(add(world, d.offset), roomPolyline(room), host.vp.scale);
+        host.commit((p) => moveRoomLabel(p, host.floor.id, d.roomId, target));
+      }
+      return;
+    }
+    if (d.kind === "opening") {
+      const offset = openingOffset(host.floor, d.wallId, d.openingId, world);
+      if (offset !== null) host.commit((p) => updateOpening(p, host.floor.id, d.wallId, d.openingId, { offset }));
+      return;
+    }
     if (d.kind === "move") {
       const target = host.snap(sub(world, sub(d.start, d.anchor)), { free: ev.shiftKey, gridOnly: true }).pt;
       const delta = sub(target, d.anchor);
@@ -246,13 +478,13 @@ export class SelectTool implements Tool {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "d") {
       const walls = host.floor.walls.filter((w) => sel.includes(w.id));
       if (!walls.length) return false;
-      const off = host.gridSize * 2;
+      const off = { x: host.gridSize * 2, y: host.gridSize * 2 };
       let ids: string[] = [];
       host.commit((p) => {
         const res = addWalls(
           p,
           host.floor.id,
-          walls.map((w) => ({ ...w, a: { x: w.a.x + off, y: w.a.y + off }, b: { x: w.b.x + off, y: w.b.y + off } })),
+          walls.map((w) => ({ ...w, a: add(w.a, off), b: add(w.b, off), ...(w.curve ? { curve: add(w.curve, off) } : {}) })),
         );
         ids = res.ids;
         return res.project;
@@ -293,8 +525,9 @@ function marqueeSelect(host: ToolHost, a: Pt, b: Pt, base: string[]): string[] {
   const maxY = Math.max(a.y, b.y);
   const inside = (p: Pt) => p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
   const ids = new Set(base);
-  for (const w of host.floor.walls) if (inside(w.a) && inside(w.b)) ids.add(w.id);
-  for (const r of host.floor.rooms) if (r.points.every(inside)) ids.add(r.id);
+  for (const w of host.floor.walls) if (wallPolyline(w).every(inside)) ids.add(w.id);
+  for (const r of host.floor.rooms) if (roomPolyline(r).every(inside)) ids.add(r.id);
+  for (const it of host.floor.items ?? []) if (itemCorners(it).every(inside)) ids.add(it.id);
   for (const [ieee, pl] of Object.entries(host.project.placements)) {
     if (pl.floorId === host.floor.id && inside(pl)) ids.add(DEVICE_PREFIX + ieee);
   }
@@ -476,6 +709,194 @@ export class RoomTool implements Tool {
   }
 }
 
+// ---------- doors ----------
+
+export class DoorTool implements Tool {
+  readonly id = "door" as const;
+  private hoverWallId: string | null = null;
+  private hoverOffset = 0.5;
+  private hoverValid = false;
+
+  cursor(): string {
+    return this.hoverWallId && this.hoverValid ? "copy" : "not-allowed";
+  }
+
+  private nearestWall(host: ToolHost, world: Pt): { wall: Wall; offset: number } | null {
+    let best: { wall: Wall; offset: number; d: number } | null = null;
+    for (const wall of host.floor.walls) {
+      if (wall.curve) continue;
+      const proj = projectOnSegment(world, wall.a, wall.b);
+      const d = dist(proj, world);
+      const tol = wall.thickness / 2 + 10 / host.vp.scale;
+      if (d <= tol && (!best || d < best.d)) best = { wall, offset: proj.t, d };
+    }
+    if (!best) return null;
+    // keep the default-width door inside the wall instead of hanging past an end
+    const length = dist(best.wall.a, best.wall.b);
+    const halfT = length > 0 ? Math.min(0.5, DEFAULT_DOOR_WIDTH / 2 / length) : 0.5;
+    return { wall: best.wall, offset: Math.min(1 - halfT, Math.max(halfT, best.offset)) };
+  }
+
+  down(ev: PointerEvent, host: ToolHost): void {
+    if (ev.button !== 0) return;
+    const hit = this.nearestWall(host, host.world(ev));
+    if (!hit) return;
+    let id: string | null = null;
+    host.commit((p) => {
+      const res = addOpening(p, host.floor.id, hit.wall.id, hit.offset);
+      id = res.id;
+      return res.project;
+    });
+    if (id) host.select([hit.wall.id]);
+    this.hoverValid = false;
+  }
+
+  move(ev: PointerEvent, host: ToolHost): void {
+    const hit = this.nearestWall(host, host.world(ev));
+    this.hoverWallId = hit?.wall.id ?? null;
+    this.hoverOffset = hit?.offset ?? 0.5;
+    this.hoverValid = !!hit && addOpening(host.project, host.floor.id, hit.wall.id, hit.offset).id !== null;
+    host.redraw();
+  }
+
+  up(): void {}
+
+  key(): boolean {
+    return false;
+  }
+
+  cancel(host: ToolHost): void {
+    this.hoverWallId = null;
+    this.hoverValid = false;
+    host.redraw();
+  }
+
+  overlay(host: ToolHost) {
+    if (!this.hoverWallId || !this.hoverValid) return nothing;
+    const wall = host.floor.walls.find((w) => w.id === this.hoverWallId);
+    if (!wall) return nothing;
+    const s = host.toScreen(lerp(wall.a, wall.b, this.hoverOffset));
+    return svg`<circle class="door-hover" cx=${s.x} cy=${s.y} r="6"></circle>`;
+  }
+}
+
+// ---------- skylights ----------
+
+export class SkylightTool implements Tool {
+  readonly id = "skylight" as const;
+  private start: Pt | null = null;
+  private current: Pt | null = null;
+
+  private room(host: ToolHost): Room | undefined {
+    return host.floor.rooms.find((r) => host.selection.includes(r.id) && r.roof);
+  }
+
+  cursor(host: ToolHost): string {
+    return this.room(host) ? "crosshair" : "not-allowed";
+  }
+
+  down(ev: PointerEvent, host: ToolHost): void {
+    if (ev.button !== 0 || !this.room(host)) return;
+    this.start = host.snap(host.world(ev), { gridOnly: true, free: ev.shiftKey }).pt;
+    this.current = this.start;
+  }
+
+  move(ev: PointerEvent, host: ToolHost): void {
+    if (!this.start) return;
+    this.current = host.snap(host.world(ev), { gridOnly: true, free: ev.shiftKey }).pt;
+    host.redraw();
+  }
+
+  private corners(): Pt[] | null {
+    if (!this.start || !this.current) return null;
+    const x0 = Math.min(this.start.x, this.current.x);
+    const x1 = Math.max(this.start.x, this.current.x);
+    const y0 = Math.min(this.start.y, this.current.y);
+    const y1 = Math.max(this.start.y, this.current.y);
+    if (x1 - x0 < 0.1 || y1 - y0 < 0.1) return null;
+    return [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+  }
+
+  up(_ev: PointerEvent, host: ToolHost): void {
+    const room = this.room(host);
+    const pts = this.corners();
+    this.start = this.current = null;
+    host.redraw();
+    if (!room || !pts) return;
+    if (!rectFitsOutline(pts, roomPolyline(room))) return;
+    host.commit((p) => addRoofOpening(p, host.floor.id, room.id, pts).project);
+  }
+
+  key(ev: KeyboardEvent, host: ToolHost): boolean {
+    if (ev.key === "Escape" && this.start) {
+      this.cancel(host);
+      return true;
+    }
+    return false;
+  }
+
+  cancel(host: ToolHost): void {
+    this.start = this.current = null;
+    host.redraw();
+  }
+
+  overlay(host: ToolHost) {
+    const pts = this.corners();
+    if (!pts) return nothing;
+    const s = pts.map((pt) => host.toScreen(pt));
+    return svg`<polygon class="skylight-preview" points=${s.map((q) => `${q.x},${q.y}`).join(" ")}></polygon>`;
+  }
+}
+
+// ---------- furniture ----------
+
+export class ItemTool implements Tool {
+  readonly id = "item" as const;
+  private hover: Pt | null = null;
+
+  cursor(): string {
+    return "copy";
+  }
+
+  down(ev: PointerEvent, host: ToolHost): void {
+    if (ev.button !== 0) return;
+    const pt = host.snap(host.world(ev), { gridOnly: true, free: ev.shiftKey }).pt;
+    const type = host.itemType;
+    let id = "";
+    host.commit((p) => {
+      const res = addItem(p, host.floor.id, type, pt, host.t(`item.${type}`));
+      id = res.id;
+      return res.project;
+    });
+    if (id) host.select([id]);
+  }
+
+  move(ev: PointerEvent, host: ToolHost): void {
+    this.hover = host.snap(host.world(ev), { gridOnly: true, free: ev.shiftKey }).pt;
+    host.redraw();
+  }
+
+  up(): void {}
+
+  key(): boolean {
+    return false;
+  }
+
+  cancel(host: ToolHost): void {
+    this.hover = null;
+    host.redraw();
+  }
+
+  overlay(host: ToolHost) {
+    if (!this.hover) return nothing;
+    const def = ITEM_CATALOG[host.itemType];
+    const c = host.toScreen(this.hover);
+    const w = def.width * host.vp.scale;
+    const h = def.depth * host.vp.scale;
+    return svg`<rect class="item-ghost" x=${c.x - w / 2} y=${c.y - h / 2} width=${w} height=${h} rx="3"></rect>`;
+  }
+}
+
 // ---------- two-point tools (measure / calibrate) ----------
 
 class TwoPointTool implements Tool {
@@ -633,6 +1054,190 @@ export class ImageTool implements Tool {
   }
 }
 
+type CropRect = { x: number; y: number; w: number; h: number };
+type CropHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "move";
+
+const MIN_CROP_PX = 2;
+
+/**
+ * Clamp a crop rect (image pixels) to the image bounds. Returns null when nothing
+ * of the image is left, undefined when the rect covers the whole image (no crop).
+ */
+export function resolveCrop(r: CropRect, width: number, height: number): CropRect | undefined | null {
+  if (![r.x, r.y, r.w, r.h].every(Number.isFinite)) return null;
+  const x0 = Math.max(0, r.x);
+  const y0 = Math.max(0, r.y);
+  const x1 = Math.min(width, r.x + r.w);
+  const y1 = Math.min(height, r.y + r.h);
+  if (x1 - x0 <= 0 || y1 - y0 <= 0) return null;
+  const crop = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  const full = crop.x <= 0.5 && crop.y <= 0.5 && crop.w >= width - 0.5 && crop.h >= height - 0.5;
+  return full ? undefined : crop;
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+export class CropTool implements Tool {
+  readonly id = "crop" as const;
+  private rect: CropRect | null = null;
+  private drag: { handle: CropHandle; start: Pt; origin: CropRect } | null = null;
+
+  private seed(host: ToolHost): CropRect | null {
+    const bg = host.floor.background;
+    if (!bg) return null;
+    return bg.crop ? { ...bg.crop } : { x: 0, y: 0, w: bg.width, h: bg.height };
+  }
+
+  cursor(): string {
+    return this.drag ? "grabbing" : "crosshair";
+  }
+
+  /** World position of the image's top-left pixel (bg.x/y is the top-left of the cropped area). */
+  private imageOrigin(host: ToolHost): Pt {
+    return backgroundOrigin(host.floor.background!);
+  }
+
+  /** Pointer position in image-pixel space. */
+  private toImagePx(host: ToolHost, world: Pt): Pt {
+    const bg = host.floor.background!;
+    const o = this.imageOrigin(host);
+    return { x: (world.x - o.x) / bg.scale, y: (world.y - o.y) / bg.scale };
+  }
+
+  down(ev: PointerEvent, host: ToolHost): void {
+    const bg = host.floor.background;
+    if (!bg) return;
+    if (!this.rect) this.rect = this.seed(host);
+    if (!this.rect) return;
+    const px = this.toImagePx(host, host.world(ev));
+    const tol = 10 / (host.vp.scale * bg.scale);
+    const r = this.rect;
+    const near = (a: number, b: number) => Math.abs(a - b) <= tol;
+    const inX = px.x >= r.x - tol && px.x <= r.x + r.w + tol;
+    const inY = px.y >= r.y - tol && px.y <= r.y + r.h + tol;
+    const onLeft = inY && near(px.x, r.x);
+    const onRight = inY && near(px.x, r.x + r.w);
+    const onTop = inX && near(px.y, r.y);
+    const onBottom = inX && near(px.y, r.y + r.h);
+    let handle: CropHandle;
+    if (onLeft && onTop) handle = "nw";
+    else if (onRight && onTop) handle = "ne";
+    else if (onLeft && onBottom) handle = "sw";
+    else if (onRight && onBottom) handle = "se";
+    else if (onTop) handle = "n";
+    else if (onBottom) handle = "s";
+    else if (onLeft) handle = "w";
+    else if (onRight) handle = "e";
+    else if (px.x > r.x && px.x < r.x + r.w && px.y > r.y && px.y < r.y + r.h) handle = "move";
+    else return;
+    this.drag = { handle, start: px, origin: { ...r } };
+  }
+
+  private resized(px: Pt, width: number, height: number): CropRect | null {
+    if (!this.drag) return null;
+    const { handle, origin } = this.drag;
+    const dx = px.x - this.drag.start.x;
+    const dy = px.y - this.drag.start.y;
+    if (handle === "move") {
+      return {
+        x: clamp(origin.x + dx, 0, Math.max(0, width - origin.w)),
+        y: clamp(origin.y + dy, 0, Math.max(0, height - origin.h)),
+        w: origin.w,
+        h: origin.h,
+      };
+    }
+    let left = origin.x;
+    let right = origin.x + origin.w;
+    let top = origin.y;
+    let bottom = origin.y + origin.h;
+    if (handle.includes("w")) left = clamp(left + dx, 0, right - MIN_CROP_PX);
+    if (handle.includes("e")) right = clamp(right + dx, left + MIN_CROP_PX, width);
+    if (handle.includes("n")) top = clamp(top + dy, 0, bottom - MIN_CROP_PX);
+    if (handle.includes("s")) bottom = clamp(bottom + dy, top + MIN_CROP_PX, height);
+    return { x: left, y: top, w: right - left, h: bottom - top };
+  }
+
+  move(ev: PointerEvent, host: ToolHost): void {
+    const bg = host.floor.background;
+    if (!this.drag || !bg) return;
+    const next = this.resized(this.toImagePx(host, host.world(ev)), bg.width, bg.height);
+    if (next) this.rect = next;
+    host.redraw();
+  }
+
+  up(): void {
+    this.drag = null;
+  }
+
+  dblclick(_ev: MouseEvent, host: ToolHost): void {
+    if (this.rect) this.commit(host);
+  }
+
+  key(ev: KeyboardEvent, host: ToolHost): boolean {
+    if (ev.key === "Enter" && this.rect) {
+      this.commit(host);
+      return true;
+    }
+    if (ev.key === "Escape") {
+      this.rect = null;
+      host.redraw();
+      return true;
+    }
+    return false;
+  }
+
+  cancel(host: ToolHost): void {
+    this.drag = null;
+    this.rect = null;
+    host.redraw();
+  }
+
+  private commit(host: ToolHost): void {
+    const bg = host.floor.background;
+    if (!bg || !this.rect) return;
+    const crop = resolveCrop(this.rect, bg.width, bg.height);
+    this.drag = null;
+    this.rect = null;
+    if (crop === null) return;
+    const prev = bg.crop;
+    const same = crop === undefined
+      ? !prev
+      : !!prev && prev.x === crop.x && prev.y === crop.y && prev.w === crop.w && prev.h === crop.h;
+    if (same) {
+      host.redraw();
+      return;
+    }
+    host.commit((p) => setBackgroundCrop(p, host.floor.id, crop));
+  }
+
+  overlay(host: ToolHost) {
+    const bg = host.floor.background;
+    if (!bg) return nothing;
+    const r = this.rect ?? this.seed(host);
+    if (!r) return nothing;
+    const o = this.imageOrigin(host);
+    const topLeft = host.toScreen({ x: o.x + r.x * bg.scale, y: o.y + r.y * bg.scale });
+    const w = r.w * bg.scale * host.vp.scale;
+    const h = r.h * bg.scale * host.vp.scale;
+    const handles: [number, number][] = [
+      [0, 0], [0.5, 0], [1, 0],
+      [0, 0.5], [1, 0.5],
+      [0, 1], [0.5, 1], [1, 1],
+    ];
+    return svg`
+      <mask id="zfp-crop-mask" maskUnits="userSpaceOnUse" x="-100000" y="-100000" width="200000" height="200000">
+        <rect x="-100000" y="-100000" width="200000" height="200000" fill="white"></rect>
+        <rect x=${topLeft.x} y=${topLeft.y} width=${w} height=${h} fill="black"></rect></mask>
+      <rect class="crop-dim" x="-100000" y="-100000" width="200000" height="200000" mask="url(#zfp-crop-mask)"></rect>
+      <rect class="crop-rect" x=${topLeft.x} y=${topLeft.y} width=${w} height=${h}></rect>
+      ${handles.map(
+        ([fx, fy]) => svg`<rect class="crop-handle"
+        x=${topLeft.x + w * fx - 5} y=${topLeft.y + h * fy - 5} width="10" height="10" rx="2"></rect>`,
+      )}
+    `;
+  }
+}
+
 export function createTool(id: ToolId): Tool {
   switch (id) {
     case "wall":
@@ -647,6 +1252,14 @@ export function createTool(id: ToolId): Tool {
       return new PanTool();
     case "image":
       return new ImageTool();
+    case "crop":
+      return new CropTool();
+    case "door":
+      return new DoorTool();
+    case "item":
+      return new ItemTool();
+    case "skylight":
+      return new SkylightTool();
     default:
       return new SelectTool();
   }

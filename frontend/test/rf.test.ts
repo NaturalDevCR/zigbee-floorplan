@@ -28,6 +28,21 @@ const types = (m: Record<string, DeviceType>) => new Map(Object.entries(m));
 const at = (floorId: string, x: number, y: number, height = 1): Placement => ({ floorId, x, y, height });
 
 describe("model", () => {
+  it("a curved wall attenuates where the curve actually is, not along its chord", () => {
+    const p = modelParams(DEFAULT_RF, null);
+    // wall from (2,-5) to (2,5) bowed out to x≈4 at its middle (control (6,0) → midpoint (4,0))
+    const bowed: Wall = { ...wall("w", 2, -5, 2, 5), curve: { x: 6, y: 0 } };
+    // y=0.3 keeps the ray off the sample vertex at t=½ (a ray through a shared
+    // vertex of two sampled pieces would count as crossing both)
+    const scene = new RfScene(project([floor("g", 0, [bowed])], { c: at("g", 0, 0.3) }), types({ c: "Coordinator" }));
+    const free3 = 5 - 40 - 10 * 2.2 * Math.log10(3);
+    // receiver at x=3 sits past the chord (x=2) but before the curve (x≈4): no wall crossed
+    expect(scene.rssi(scene.emitters[0], "g", { x: 3, y: 0.3 }, 1, p)).toBeCloseTo(free3);
+    const free5 = 5 - 40 - 10 * 2.2 * Math.log10(5);
+    // receiver at x=5 is beyond the curve: one concrete wall crossed
+    expect(scene.rssi(scene.emitters[0], "g", { x: 5, y: 0.3 }, 1, p)).toBeCloseTo(free5 - 15);
+  });
+
   it("lqi/rssi mapping is monotonic and invertible", () => {
     expect(lqiToRssi(0)).toBe(-100);
     expect(lqiToRssi(255)).toBe(-40);
@@ -50,6 +65,29 @@ describe("model", () => {
     const p = modelParams(DEFAULT_RF, null);
     const free = 5 - 40 - 10 * 2.2 * Math.log10(4);
     expect(scene.rssi(e, "g", { x: 4, y: 0 }, 1, p)).toBeCloseTo(free - 15 - 3);
+  });
+
+  it("a ray through a door opening sees no wall attenuation", () => {
+    const p = modelParams(DEFAULT_RF, null);
+    const free = 5 - 40 - 10 * 2.2 * Math.log10(4);
+    const doorWall: Wall = {
+      ...wall("w", 2, -5, 2, 5),
+      openings: [{ id: "d", offset: 0.5, width: 1, material: "wood", swing: "right" }],
+    };
+    const scene = new RfScene(project([floor("g", 0, [doorWall])], { c: at("g", 0, 0) }), types({ c: "Coordinator" }));
+    // straight through the door (wall midpoint is y=0): no concrete loss
+    expect(scene.rssi(scene.emitters[0], "g", { x: 4, y: 0 }, 1, p)).toBeCloseTo(free);
+  });
+
+  it("a ray beside a door opening still crosses the wall", () => {
+    const p = modelParams(DEFAULT_RF, null);
+    const doorWall: Wall = {
+      ...wall("w", 2, -5, 2, 5),
+      openings: [{ id: "d", offset: 0.5, width: 1, material: "wood", swing: "right" }],
+    };
+    const scene = new RfScene(project([floor("g", 0, [doorWall])], { c: at("g", 0, 3) }), types({ c: "Coordinator" }));
+    const free = 5 - 40 - 10 * 2.2 * Math.log10(4);
+    expect(scene.rssi(scene.emitters[0], "g", { x: 4, y: 3 }, 1, p)).toBeCloseTo(free - 15);
   });
 
   it("custom material overrides apply", () => {

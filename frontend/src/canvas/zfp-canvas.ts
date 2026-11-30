@@ -1,12 +1,27 @@
 import { css, html, LitElement, nothing, svg, type PropertyValues, type SVGTemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { bboxOf, dist, distToSegment, pointInPolygon, polygonArea, polygonCentroid, unionBBox } from "../geometry";
+import {
+  bboxOf,
+  dist,
+  distToSegment,
+  doorSymbol,
+  lerp,
+  pointInPolygon,
+  polygonArea,
+  roomLabelAnchor,
+  roomPolyline,
+  unionBBox,
+  wallPolyline,
+  wallSegmentsExcludingOpenings,
+} from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
+import { ITEM_CATALOG, itemCorners, itemRotateHandle } from "../items";
 import { MATERIALS } from "../materials";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
-import { buildingExtent, floorsOf, updateBuilding } from "../project/ops";
-import type { Building, Floor, MaterialId, NetworkState, Project, Pt, ZDevice, ZLink } from "../types";
+import { buildingExtent, floorsOf, moveRoomLabel, updateBuilding } from "../project/ops";
+import { roofLines } from "../roof";
+import type { Building, Floor, ItemType, MaterialId, NetworkState, Opening, Project, Pt, Room, Wall, ZDevice, ZLink } from "../types";
 import {
   deviceHealth,
   HEALTH_COLOR,
@@ -22,8 +37,12 @@ import { tokens } from "../ui/styles";
 import { snapPoint, type SnapResult } from "./snapping";
 import {
   createTool,
+  curveEdge,
+  curveHandlePos,
   DEVICE_PREFIX,
   placeAt,
+  ridgeHandle,
+  type CurveRef,
   type Hit,
   type Tool,
   type ToolHost,
@@ -31,15 +50,38 @@ import {
 } from "./tools";
 import { fitViewport, toScreen, toWorld, zoomAt, type Viewport } from "./viewport";
 
+const roomPath = (r: Room): string => {
+  const n = r.points.length;
+  let d = `M${r.points[0].x} ${r.points[0].y}`;
+  for (let i = 0; i < n; i++) {
+    const b = r.points[(i + 1) % n];
+    const c = r.curves?.[i];
+    d += c ? ` Q${c.x} ${c.y} ${b.x} ${b.y}` : ` L${b.x} ${b.y}`;
+  }
+  return `${d} Z`;
+};
+
+const wallPath = (w: Wall): string => `M${w.a.x} ${w.a.y} Q${w.curve!.x} ${w.curve!.y} ${w.b.x} ${w.b.y}`;
+
 export interface Layers {
   heatmap: boolean;
   links: boolean;
   labels: boolean;
   background: boolean;
   suggestions: boolean;
+  ghost: boolean;
+  roof: boolean;
 }
 
-export const DEFAULT_LAYERS: Layers = { heatmap: true, links: true, labels: true, background: true, suggestions: true };
+export const DEFAULT_LAYERS: Layers = {
+  heatmap: true,
+  links: true,
+  labels: true,
+  background: true,
+  suggestions: true,
+  ghost: true,
+  roof: true,
+};
 
 export const DEVICE_DRAG_TYPE = "application/x-zigbee-floorplan-device";
 
@@ -84,6 +126,7 @@ export class ZfpCanvas extends LitElement {
     t: { attribute: false },
     wallMaterial: { attribute: false },
     wallThickness: { attribute: false },
+    itemType: { attribute: false },
     gridSize: { attribute: false },
     highlight: { attribute: false },
     editHint: { attribute: false },
@@ -110,6 +153,7 @@ export class ZfpCanvas extends LitElement {
   declare t: Translate;
   declare wallMaterial: MaterialId;
   declare wallThickness: number;
+  declare itemType: ItemType;
   declare gridSize: number;
   declare highlight: string | null;
   /** user could edit but is in view mode: hint when they try to drag */
@@ -154,6 +198,7 @@ export class ZfpCanvas extends LitElement {
     this.t = (k: I18nKey) => k;
     this.wallMaterial = "brick";
     this.wallThickness = 0.15;
+    this.itemType = "chair";
     this.gridSize = 0.25;
     this.highlight = null;
     this.editHint = false;
@@ -190,6 +235,19 @@ export class ZfpCanvas extends LitElement {
       if (f) out.push({ floor: f, building: b, dx: b.x, dy: b.y });
     }
     return out;
+  }
+
+  /** The floor shown as a dim alignment reference on the current (non-site) view, with its offset into view coordinates. */
+  private ghostLayer(): { floor: Floor; dx: number; dy: number } | null {
+    if (this.site) return null;
+    const f = this.floor;
+    const p = this.shown;
+    if (!f?.ghostFloorId || !p) return null;
+    const ghost = p.floors.find((x) => x.id === f.ghostFloorId);
+    if (!ghost || ghost.id === f.id) return null;
+    const hereB = p.buildings.find((b) => b.id === f.buildingId);
+    const ghostB = p.buildings.find((b) => b.id === ghost.buildingId);
+    return { floor: ghost, dx: (ghostB?.x ?? 0) - (hereB?.x ?? 0), dy: (ghostB?.y ?? 0) - (hereB?.y ?? 0) };
   }
 
   /** Translation from site coordinates (RF results) into view coordinates. */
@@ -306,11 +364,13 @@ export class ZfpCanvas extends LitElement {
   private contentBox() {
     let box: ReturnType<typeof bboxOf> = null;
     for (const { floor: f, dx, dy } of this.viewLayers()) {
-      const pts = [...f.walls.flatMap((w) => [w.a, w.b]), ...f.rooms.flatMap((r) => r.points)];
+      const pts = [...f.walls.flatMap(wallPolyline), ...f.rooms.flatMap(roomPolyline), ...(f.items ?? []).flatMap(itemCorners)];
       pts.push(...Object.values(this.shown.placements).filter((p) => p.floorId === f.id));
       if (f.background && this.layers.background && f.background.visible) {
         const bg = f.background;
-        pts.push({ x: bg.x, y: bg.y }, { x: bg.x + bg.width * bg.scale, y: bg.y + bg.height * bg.scale });
+        const visW = (bg.crop?.w ?? bg.width) * bg.scale;
+        const visH = (bg.crop?.h ?? bg.height) * bg.scale;
+        pts.push({ x: bg.x, y: bg.y }, { x: bg.x + visW, y: bg.y + visH });
       }
       box = unionBBox(box, bboxOf(pts.map((p) => ({ x: p.x + dx, y: p.y + dy }))));
     }
@@ -493,6 +553,9 @@ export class ZfpCanvas extends LitElement {
       get wallThickness() {
         return self.wallThickness;
       },
+      get itemType() {
+        return self.itemType;
+      },
       get gridSize() {
         return self.gridSize;
       },
@@ -535,7 +598,7 @@ export class ZfpCanvas extends LitElement {
     return snapPoint(raw, {
       grid: this.gridSize,
       vertices: opts.gridOnly ? [] : vertices,
-      walls: opts.gridOnly ? [] : (f?.walls ?? []),
+      walls: opts.gridOnly ? [] : (f?.walls.filter((w) => !w.curve) ?? []),
       tolerance: SNAP_PX / this._vp.scale,
       anchor: opts.anchor ?? null,
       angleStep: 15,
@@ -586,16 +649,67 @@ export class ZfpCanvas extends LitElement {
       const i = room.points.findIndex((p) => dist(toScreen(this._vp, p), s) <= handleTol);
       if (i >= 0) return { kind: "vertex", ref: { kind: "room", id: room.id, index: i }, pt: room.points[i] };
     }
+    // room-edge ◆ handles come after door handles so a door under a selected room's edge stays draggable
+    const curveRefs = this.selectedCurveRefs(f);
+    const curveHit = (refs: CurveRef[]): Hit | null => {
+      for (const ref of refs) {
+        const e = curveEdge(f, ref);
+        if (e && dist(toScreen(this._vp, curveHandlePos(e)), s) <= handleTol) return { kind: "curve", ref };
+      }
+      return null;
+    };
+    const wallCurve = curveHit(curveRefs.filter((r) => r.kind === "wall"));
+    if (wallCurve) return wallCurve;
+    for (const room of this.ridgeRooms(f)) {
+      const h = ridgeHandle(room, this._vp.scale);
+      if (h && dist(toScreen(this._vp, h), s) <= handleTol) return { kind: "ridge", roomId: room.id };
+    }
+    for (const it of f.items ?? []) {
+      if (!this.selection.includes(it.id)) continue;
+      if (dist(toScreen(this._vp, itemRotateHandle(it, this._vp.scale)), s) <= handleTol) return { kind: "rotate", id: it.id };
+    }
+    if (this.doorHandlesShown) {
+      for (const wall of f.walls) {
+        for (const o of wall.openings ?? []) {
+          const pt = lerp(wall.a, wall.b, o.offset);
+          if (dist(toScreen(this._vp, pt), s) <= handleTol) return { kind: "opening", wallId: wall.id, openingId: o.id };
+        }
+      }
+    }
+    const roomCurve = curveHit(curveRefs.filter((r) => r.kind === "room"));
+    if (roomCurve) return roomCurve;
+    if (this._vp.scale >= 14 && this.layers.labels) {
+      const byArea = f.rooms
+        .map((r) => ({ r, area: polygonArea(roomPolyline(r)) }))
+        .sort((a, b) => a.area - b.area)
+        .map(({ r }) => r);
+      for (const room of byArea) {
+        const anchor = toScreen(this._vp, roomLabelAnchor(room, this._vp.scale));
+        const width = Math.max(36, room.name.length * 7);
+        if (s.x >= anchor.x - 4 && s.x <= anchor.x + width && s.y >= anchor.y - 10 && s.y <= anchor.y + 20) {
+          return { kind: "label", roomId: room.id };
+        }
+      }
+    }
+    const items = f.items ?? [];
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (pointInPolygon(w, itemCorners(items[i]))) return { kind: "item", id: items[i].id };
+    }
     let wallHit: { id: string; d: number } | null = null;
     for (const wall of f.walls) {
-      const d = distToSegment(w, wall.a, wall.b);
+      const pts = wallPolyline(wall);
+      let d = Infinity;
+      for (let i = 0; i < pts.length - 1; i++) d = Math.min(d, distToSegment(w, pts[i], pts[i + 1]));
       const tol = wall.thickness / 2 + HIT_PAD_PX / this._vp.scale;
       if (d <= tol && (!wallHit || d < wallHit.d)) wallHit = { id: wall.id, d };
     }
     if (wallHit) return { kind: "wall", id: wallHit.id };
     // smallest room containing the point wins (nested rooms)
-    const rooms = f.rooms.filter((r) => pointInPolygon(w, r.points)).sort((a, b) => polygonArea(a.points) - polygonArea(b.points));
-    if (rooms.length) return { kind: "room", id: rooms[0].id };
+    const rooms = f.rooms
+      .map((r) => ({ r, poly: roomPolyline(r) }))
+      .filter(({ poly }) => pointInPolygon(w, poly))
+      .sort((a, b) => polygonArea(a.poly) - polygonArea(b.poly));
+    if (rooms.length) return { kind: "room", id: rooms[0].r.id };
     return null;
   }
 
@@ -783,7 +897,16 @@ export class ZfpCanvas extends LitElement {
   };
 
   private onDblClick = (ev: MouseEvent): void => {
-    this.activeTool?.dblclick?.(ev, this.host());
+    const tool = this.activeTool;
+    if (tool?.id === "select") {
+      const hit = this.hitTest(ev);
+      if (hit?.kind === "label") {
+        const floorId = this.floor!.id;
+        this.emit("zfp-commit", { fn: (p: Project) => moveRoomLabel(p, floorId, hit.roomId, undefined) });
+        return;
+      }
+    }
+    tool?.dblclick?.(ev, this.host());
   };
 
   private onWheel = (ev: WheelEvent): void => {
@@ -846,7 +969,6 @@ export class ZfpCanvas extends LitElement {
     ev.preventDefault();
     if (!this.placeAtView(ieee, this.eventWorld(ev))) return;
     this.emit("zfp-placed", { ieee });
-    this.emit("zfp-select", { ids: [DEVICE_PREFIX + ieee] });
   };
 
   // ---------- render ----------
@@ -891,13 +1013,22 @@ export class ZfpCanvas extends LitElement {
           ${f || this.site
             ? svg`
               <g transform="matrix(${vp.scale} 0 0 ${vp.scale} ${vp.tx} ${vp.ty})">
+                <defs>
+                  <marker id="zfp-roof-arrowhead" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6"
+                    orient="auto-start-reverse">
+                    <path d="M0 0L10 5L0 10Z" class="roof-arrowhead"></path>
+                  </marker>
+                </defs>
                 ${repeat(
                   layers,
                   (l) => l.floor.id,
                   (l) => svg`<g transform="translate(${l.dx} ${l.dy})">
                     ${this.renderBackground(l.floor)}
+                    ${this.renderGhostFloor()}
                     ${this.renderRooms(l.floor)}
+                    ${this.renderRoofs(l.floor)}
                     ${this.renderWalls(l.floor)}
+                    ${this.renderItems(l.floor)}
                   </g>`,
                 )}
               </g>
@@ -922,19 +1053,98 @@ export class ZfpCanvas extends LitElement {
     if (!bg || !this.layers.background || !bg.visible || !url) return nothing;
     const w = bg.width * bg.scale;
     const h = bg.height * bg.scale;
-    return svg`<image href=${url} x=${bg.x} y=${bg.y} width=${w} height=${h}
+    const crop = bg.crop;
+    const visW = (crop?.w ?? bg.width) * bg.scale;
+    const visH = (crop?.h ?? bg.height) * bg.scale;
+    const clipId = `zfp-bg-clip-${f.id}`;
+    const imgX = bg.x - (crop ? crop.x * bg.scale : 0);
+    const imgY = bg.y - (crop ? crop.y * bg.scale : 0);
+    const image = svg`<image href=${url} x=${imgX} y=${imgY} width=${w} height=${h}
       opacity=${bg.opacity} preserveAspectRatio="none"
-      transform=${bg.rotation ? `rotate(${bg.rotation} ${bg.x + w / 2} ${bg.y + h / 2})` : ""}
       class=${this.tool === "image" && this.editable ? "bg editing" : "bg"}></image>`;
+    const clipped = crop && !(this.tool === "crop" && this.editable)
+      ? svg`<defs><clipPath id=${clipId}><rect x=${bg.x} y=${bg.y} width=${visW} height=${visH}></rect></clipPath></defs>
+        <g clip-path=${`url(#${clipId})`}>${image}</g>`
+      : image;
+    return bg.rotation
+      ? svg`<g transform=${`rotate(${bg.rotation} ${bg.x + visW / 2} ${bg.y + visH / 2})`}>${clipped}</g>`
+      : clipped;
   }
 
   private renderRooms(f: Floor) {
     return repeat(
       f.rooms,
       (r) => r.id,
-      (r) => svg`<polygon class="room ${this.selection.includes(r.id) ? "selected" : ""}"
-        points=${r.points.map((p) => `${p.x},${p.y}`).join(" ")}></polygon>`,
+      (r) => r.curves
+        ? svg`<path class="room ${this.selection.includes(r.id) ? "selected" : ""}" d=${roomPath(r)}></path>`
+        : svg`<polygon class="room ${this.selection.includes(r.id) ? "selected" : ""}"
+            points=${r.points.map((p) => `${p.x},${p.y}`).join(" ")}></polygon>`,
     );
+  }
+
+  private renderItems(f: Floor) {
+    const items = f.items ?? [];
+    if (!items.length) return nothing;
+    const showText = this.layers.labels && this._vp.scale >= 14;
+    return repeat(items, (it) => it.id, (it) => {
+      const sel = this.selection.includes(it.id);
+      const iconSize = Math.min(it.width, it.depth) * 0.6;
+      const maxY = Math.max(...itemCorners(it).map((c) => c.y));
+      return svg`<g class="item ${sel ? "selected" : ""}">
+        <g transform=${`translate(${it.x} ${it.y}) rotate(${it.rotation})`}>
+          <rect class="item-body" x=${-it.width / 2} y=${-it.depth / 2} width=${it.width} height=${it.depth} rx=${Math.min(it.width, it.depth) * 0.08}></rect>
+          <svg class="item-icon" x=${-iconSize / 2} y=${-iconSize / 2} width=${iconSize} height=${iconSize} viewBox="0 0 24 24">
+            <path d=${ITEM_CATALOG[it.type].icon} fill="currentColor"></path></svg>
+        </g>
+        ${showText && it.name ? svg`<text class="item-name" x=${it.x} y=${maxY + 12 / this._vp.scale}
+          font-size=${11 / this._vp.scale} text-anchor="middle">${it.name}</text>` : nothing}
+      </g>`;
+    });
+  }
+
+  private renderRoofs(f: Floor) {
+    if (!this.layers.roof) return nothing;
+    const px = 1 / this._vp.scale;
+    const showText = this._vp.scale >= 14;
+    return repeat(f.rooms.filter((r) => r.roof), (r) => r.id, (r) => {
+      const roof = r.roof!;
+      const skylights = (roof.openings ?? []).map((o) => svg`<polygon class="skylight"
+        points=${o.points.map((pt) => `${pt.x},${pt.y}`).join(" ")}></polygon>`);
+      if (roof.shape === "flat") return svg`<g class="roof">${skylights}</g>`;
+      const clip = `zfp-roof-clip-${f.id}-${r.id}`;
+      const lines = roofLines(roomPolyline(r), roof);
+      const seg = ([a, b]: [Pt, Pt], cls: string) => svg`<line class=${cls} x1=${a.x} y1=${a.y} x2=${b.x} y2=${b.y}
+        stroke-width=${1.5 * px} stroke-dasharray=${`${6 * px} ${4 * px}`}></line>`;
+      return svg`<g class="roof">
+        <defs><clipPath id=${clip}><path d=${roomPath(r)}></path></clipPath></defs>
+        <g clip-path=${`url(#${clip})`}>
+          ${seg(lines.ridge, "roof-ridge")}
+          ${lines.eaves.map((e) => seg(e, "roof-eave"))}
+          <line class="roof-arrow" x1=${lines.low.x} y1=${lines.low.y} x2=${lines.high.x} y2=${lines.high.y}
+            stroke-width=${1.25 * px} marker-end="url(#zfp-roof-arrowhead)"></line>
+        </g>
+        ${skylights}
+        ${showText
+          ? svg`<text class="roof-h" x=${lines.low.x} y=${lines.low.y} font-size=${10 * px} dy=${-4 * px}
+              text-anchor="middle">${roof.lowHeight.toFixed(2)} m</text>
+            <text class="roof-h" x=${lines.high.x} y=${lines.high.y} font-size=${10 * px} dy=${-4 * px}
+              text-anchor="middle">${roof.highHeight.toFixed(2)} m</text>`
+          : nothing}
+      </g>`;
+    });
+  }
+
+  private renderGhostFloor() {
+    const g = this.layers.ghost ? this.ghostLayer() : null;
+    if (!g) return nothing;
+    return svg`<g class="ghost-floor" transform="translate(${g.dx} ${g.dy})">
+      ${repeat(g.floor.rooms, (r) => r.id, (r) => r.curves
+        ? svg`<path class="ghost-room" d=${roomPath(r)}></path>`
+        : svg`<polygon class="ghost-room" points=${r.points.map((p) => `${p.x},${p.y}`).join(" ")}></polygon>`)}
+      ${repeat(g.floor.walls, (w) => w.id, (w) => w.curve
+        ? svg`<path class="ghost-wall" d=${wallPath(w)}></path>`
+        : svg`<line class="ghost-wall" x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}></line>`)}
+    </g>`;
   }
 
   private renderWalls(f: Floor) {
@@ -944,39 +1154,90 @@ export class ZfpCanvas extends LitElement {
       ${repeat(
         f.walls.filter((w) => sel.has(w.id)),
         (w) => `sel-${w.id}`,
-        (w) => svg`<line class="wall-sel" x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}
-          stroke-width=${w.thickness + 6 * px}></line>`,
+        (w) => w.curve
+          ? svg`<path class="wall-sel" d=${wallPath(w)} fill="none" stroke-width=${w.thickness + 6 * px}></path>`
+          : svg`<line class="wall-sel" x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}
+              stroke-width=${w.thickness + 6 * px}></line>`,
       )}
       ${repeat(f.walls, (w) => w.id, (w) => {
         const m = MATERIALS[w.material];
         const glass = m.pattern === "glass";
-        return svg`<line class="wall" x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}
-            stroke=${m.color} stroke-width=${Math.max(w.thickness, 2 * px)}></line>
+        if (w.curve) {
+          const d = wallPath(w);
+          return svg`<path class="wall" d=${d} fill="none" stroke=${m.color} stroke-width=${Math.max(w.thickness, 2 * px)}></path>
+            ${glass
+              ? svg`<path class="wall-glass" d=${d} fill="none" stroke-width=${Math.max(w.thickness * 0.3, px)}></path>`
+              : m.pattern === "dense"
+                ? svg`<path class="wall-core" d=${d} fill="none" stroke-width=${Math.max(w.thickness * 0.25, px)}
+                    stroke-dasharray=${`${4 * px} ${3 * px}`}></path>`
+                : nothing}`;
+        }
+        const width = Math.max(w.thickness, 2 * px);
+        const body = wallSegmentsExcludingOpenings(w).map((seg) => {
+          // square caps overhang by half the width: pull door-jamb ends back so the gap stays clear
+          const len = dist(seg.a, seg.b);
+          const ta = dist(seg.a, w.a) > 1e-9 ? width / 2 : 0;
+          const tb = dist(seg.b, w.b) > 1e-9 ? width / 2 : 0;
+          if (len <= ta + tb) return nothing;
+          const a = lerp(seg.a, seg.b, ta / len);
+          const b = lerp(seg.a, seg.b, 1 - tb / len);
+          return svg`<line class="wall" x1=${a.x} y1=${a.y} x2=${b.x} y2=${b.y}
+            stroke=${m.color} stroke-width=${width}></line>
           ${glass
-            ? svg`<line class="wall-glass" x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}
+            ? svg`<line class="wall-glass" x1=${seg.a.x} y1=${seg.a.y} x2=${seg.b.x} y2=${seg.b.y}
                 stroke-width=${Math.max(w.thickness * 0.3, px)}></line>`
             : m.pattern === "dense"
-              ? svg`<line class="wall-core" x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}
+              ? svg`<line class="wall-core" x1=${seg.a.x} y1=${seg.a.y} x2=${seg.b.x} y2=${seg.b.y}
                   stroke-width=${Math.max(w.thickness * 0.25, px)} stroke-dasharray=${`${4 * px} ${3 * px}`}></line>`
               : nothing}`;
+        });
+        const doors = (w.openings ?? []).map((o) => this.renderOpening(w, o, px));
+        return svg`${body}${doors}`;
       })}`;
+  }
+
+  private renderOpening(wall: Wall, o: Opening, px: number) {
+    const sym = doorSymbol(wall, o);
+    if (!sym) return nothing;
+    const [p0, p1] = sym.jambs;
+    const frame = svg`<line class="door-frame" x1=${p0.x} y1=${p0.y} x2=${p1.x} y2=${p1.y}
+      stroke=${MATERIALS[o.material].color} stroke-width=${Math.max(wall.thickness * 0.5, 2 * px)}></line>`;
+    const sw = sym.swing;
+    if (!sw) return frame;
+    return svg`${frame}
+      <line class="door-panel" x1=${sw.hinge.x} y1=${sw.hinge.y} x2=${sw.leafEnd.x} y2=${sw.leafEnd.y}></line>
+      <path class="door-swing"
+        d=${`M${sw.arcStart.x} ${sw.arcStart.y} A${sw.radius} ${sw.radius} 0 0 ${sw.sweep} ${sw.leafEnd.x} ${sw.leafEnd.y}`}></path>`;
   }
 
   private renderRoomLabels(f: Floor, dx = 0, dy = 0) {
     if (this._vp.scale < 14) return nothing;
-    const at = (p: Pt) => toScreen(this._vp, { x: p.x + dx, y: p.y + dy });
     return repeat(f.rooms, (r) => r.id, (r) => {
-      // top-left corner keeps labels clear of devices, which tend to sit mid-room
-      const box = bboxOf(r.points)!;
-      let anchor = at({ x: box.minX, y: box.minY });
-      anchor = { x: anchor.x + 10, y: anchor.y + 18 };
-      const local = toWorld(this._vp, anchor);
-      if (!pointInPolygon({ x: local.x - dx, y: local.y - dy }, r.points)) anchor = at(polygonCentroid(r.points));
+      const anchor = toScreen(this._vp, roomLabelAnchor(r, this._vp.scale, { x: dx, y: dy }));
       return svg`<g class="room-label" transform="translate(${anchor.x} ${anchor.y})">
         <text>${r.name}</text>
-        <text class="area" dy="14">${polygonArea(r.points).toFixed(1)} m²</text>
+        <text class="area" dy="14">${polygonArea(roomPolyline(r)).toFixed(1)} m²</text>
       </g>`;
     });
+  }
+
+  /** Door handles are draggable in the Select tool, whether or not their wall is selected. */
+  private get doorHandlesShown(): boolean {
+    return this.editable && this.tool === "select" && !this.site && !this.placing;
+  }
+
+  /** Edges of the selected walls/rooms that get a ◆ curve handle; walls with doors can't be curved. */
+  private selectedCurveRefs(f: Floor): CurveRef[] {
+    return [
+      ...f.walls.filter((wl) => this.selection.includes(wl.id) && !wl.openings?.length).map((wl): CurveRef => ({ kind: "wall", id: wl.id })),
+      ...f.rooms.filter((r) => this.selection.includes(r.id)).flatMap((r) => r.points.map((_, edge): CurveRef => ({ kind: "room", id: r.id, edge }))),
+    ];
+  }
+
+  /** Selected rooms that get a ridge-direction handle (sloped roof, roof layer shown). */
+  private ridgeRooms(f: Floor): Room[] {
+    if (!this.layers.roof || this.tool !== "select") return [];
+    return f.rooms.filter((r) => this.selection.includes(r.id) && r.roof && r.roof.shape !== "flat");
   }
 
   private renderSelectionHandles(f: Floor) {
@@ -984,10 +1245,40 @@ export class ZfpCanvas extends LitElement {
     const pts: Pt[] = [];
     for (const w of f.walls) if (this.selection.includes(w.id)) pts.push(w.a, w.b);
     for (const r of f.rooms) if (this.selection.includes(r.id)) pts.push(...r.points);
-    return pts.map((p) => {
+    const doors = this.doorHandlesShown
+      ? f.walls.flatMap((w) => (w.openings ?? []).map((o) => {
+          const s = toScreen(this._vp, lerp(w.a, w.b, o.offset));
+          return svg`<circle class="door-handle" cx=${s.x} cy=${s.y} r="4.5"></circle>`;
+        }))
+      : [];
+    const vertexHandles = pts.map((p) => {
       const s = toScreen(this._vp, p);
       return svg`<rect class="handle" x=${s.x - 5} y=${s.y - 5} width="10" height="10" rx="2"></rect>`;
     });
+    const grips = (f.items ?? [])
+      .filter((it) => this.selection.includes(it.id))
+      .map((it) => {
+        const top = toScreen(this._vp, itemRotateHandle(it, this._vp.scale));
+        const edge = toScreen(this._vp, itemRotateHandle(it, Infinity));
+        return svg`<line class="rotate-stem" x1=${edge.x} y1=${edge.y} x2=${top.x} y2=${top.y}></line>
+          <circle class="handle rotate" cx=${top.x} cy=${top.y} r="6"></circle>`;
+      });
+    const diamonds = this.selectedCurveRefs(f).map((ref) => {
+      const e = curveEdge(f, ref);
+      if (!e) return nothing;
+      const c = toScreen(this._vp, curveHandlePos(e));
+      return svg`<path class="handle curve" d=${`M${c.x} ${c.y - 6}L${c.x + 6} ${c.y}L${c.x} ${c.y + 6}L${c.x - 6} ${c.y}Z`}></path>`;
+    });
+    const ridges = this.ridgeRooms(f).map((r) => {
+      const h = ridgeHandle(r, this._vp.scale);
+      const base = ridgeHandle(r, Infinity);
+      if (!h || !base) return nothing;
+      const s = toScreen(this._vp, h);
+      const b = toScreen(this._vp, base);
+      return svg`<line class="ridge-stem" x1=${b.x} y1=${b.y} x2=${s.x} y2=${s.y}></line>
+        <circle class="handle ridge" cx=${s.x} cy=${s.y} r="6"></circle>`;
+    });
+    return svg`${doors}${diamonds}${vertexHandles}${grips}${ridges}`;
   }
 
   private renderLinks(devices: Map<string, ZDevice>) {
@@ -1211,6 +1502,33 @@ export class ZfpCanvas extends LitElement {
       .bg.editing {
         outline: 2px dashed var(--zfp-accent);
       }
+      .door-handle {
+        fill: var(--zfp-surface);
+        stroke: var(--zfp-accent);
+        stroke-width: 1.5px;
+        cursor: grab;
+      }
+      .door-hover {
+        fill: var(--zfp-accent, #fff);
+        opacity: 0.6;
+        pointer-events: none;
+      }
+      .crop-dim {
+        fill: rgba(0, 0, 0, 0.45);
+        pointer-events: none;
+      }
+      .crop-rect {
+        fill: none;
+        stroke: var(--zfp-accent);
+        stroke-width: 1.5px;
+        pointer-events: none;
+      }
+      .crop-handle {
+        fill: var(--zfp-surface);
+        stroke: var(--zfp-accent);
+        stroke-width: 2px;
+        pointer-events: none;
+      }
       .fp-box {
         fill: color-mix(in srgb, var(--b) 4%, transparent);
         stroke: var(--b);
@@ -1260,6 +1578,80 @@ export class ZfpCanvas extends LitElement {
         stroke: var(--zfp-accent);
         stroke-dasharray: none;
       }
+      .item {
+        color: var(--zfp-text);
+      }
+      .item-body {
+        fill: color-mix(in srgb, var(--zfp-surface) 85%, transparent);
+        stroke: currentColor;
+        stroke-opacity: 0.55;
+        vector-effect: non-scaling-stroke;
+        stroke-width: 1.25;
+      }
+      .item.selected .item-body {
+        stroke: var(--zfp-accent);
+        stroke-opacity: 1;
+        stroke-width: 2;
+      }
+      .item-icon {
+        opacity: 0.6;
+        pointer-events: none;
+      }
+      .item-name {
+        fill: currentColor;
+        opacity: 0.75;
+        pointer-events: none;
+      }
+      .item-ghost {
+        fill: none;
+        stroke: var(--zfp-accent);
+        stroke-dasharray: 4 3;
+        pointer-events: none;
+      }
+      .ghost-floor {
+        pointer-events: none;
+      }
+      .ghost-room,
+      .ghost-wall {
+        fill: none;
+        stroke: var(--zfp-text);
+        stroke-opacity: 0.35;
+        stroke-dasharray: 5 4;
+        vector-effect: non-scaling-stroke;
+      }
+      .ghost-room {
+        stroke-width: 1px;
+      }
+      .ghost-wall {
+        stroke-width: 2px;
+      }
+      .roof {
+        pointer-events: none;
+      }
+      .roof-ridge {
+        stroke: var(--zfp-warning);
+      }
+      .roof-eave {
+        stroke: var(--zfp-warning);
+        stroke-opacity: 0.5;
+      }
+      .roof-arrow {
+        stroke: var(--zfp-warning);
+        stroke-opacity: 0.8;
+      }
+      .roof-arrowhead {
+        fill: var(--zfp-warning);
+      }
+      .roof-h {
+        fill: var(--zfp-warning);
+        font-weight: 600;
+      }
+      .skylight {
+        fill: color-mix(in srgb, #7cc4e4 35%, transparent);
+        stroke: #4f8fb3;
+        vector-effect: non-scaling-stroke;
+        stroke-width: 1.25;
+      }
       .wall {
         stroke-linecap: square;
       }
@@ -1271,6 +1663,24 @@ export class ZfpCanvas extends LitElement {
       .wall-glass {
         stroke: color-mix(in srgb, white 85%, transparent);
         stroke-linecap: butt;
+      }
+      .door-frame {
+        stroke-linecap: butt;
+        opacity: 0.6;
+      }
+      .door-panel {
+        stroke: var(--zfp-text);
+        stroke-opacity: 0.7;
+        stroke-width: 1.5px;
+        vector-effect: non-scaling-stroke;
+      }
+      .door-swing {
+        fill: none;
+        stroke: var(--zfp-text);
+        stroke-opacity: 0.4;
+        stroke-width: 1px;
+        stroke-dasharray: 3 3;
+        vector-effect: non-scaling-stroke;
       }
       .wall-core {
         stroke: rgba(0, 0, 0, 0.35);
@@ -1293,6 +1703,31 @@ export class ZfpCanvas extends LitElement {
         stroke: var(--zfp-accent);
         stroke-width: 2px;
         cursor: move;
+      }
+      .handle.curve {
+        opacity: 0.85;
+      }
+      .handle.rotate {
+        cursor: grab;
+      }
+      .rotate-stem {
+        stroke: var(--zfp-accent);
+        stroke-width: 1;
+      }
+      .handle.ridge {
+        fill: var(--zfp-warning);
+        stroke: var(--zfp-surface);
+        cursor: grab;
+      }
+      .ridge-stem {
+        stroke: var(--zfp-warning);
+        stroke-width: 1;
+      }
+      .skylight-preview {
+        fill: color-mix(in srgb, #7cc4e4 25%, transparent);
+        stroke: #4f8fb3;
+        stroke-dasharray: 4 3;
+        pointer-events: none;
       }
       .link {
         stroke-linecap: round;

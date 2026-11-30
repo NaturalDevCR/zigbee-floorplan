@@ -2,7 +2,7 @@ import { html, LitElement, nothing } from "lit";
 import { FloorplanController } from "../data/controller";
 import type { HomeAssistant } from "../data/hass";
 import { translator, type I18nKey } from "../i18n";
-import { DEFAULT_CARD_LAYERS, type CardConfig } from "./zfp-card";
+import { ALL_CARD_LAYERS, DEFAULT_CARD_LAYERS, type CardConfig } from "./zfp-card";
 
 /** Visual editor for the card, built on Home Assistant's `ha-form`. */
 export class ZigbeeFloorplanCardEditor extends LitElement {
@@ -48,7 +48,7 @@ export class ZigbeeFloorplanCardEditor extends LitElement {
     const multi = (project?.buildings.length ?? 0) > 1;
     const floorLabel = (f: (typeof floors)[number]) =>
       multi ? `${project!.buildings.find((b) => b.id === f.buildingId)?.name ?? ""} · ${f.name}` : f.name;
-    const layerOptions = (["heatmap", "links", "labels", "background", "suggestions"] as const).map((l) => ({
+    const layerOptions = ALL_CARD_LAYERS.map((l) => ({
       value: l,
       label: t(`layers.${l}` as I18nKey),
     }));

@@ -9,6 +9,18 @@ export const paneStyles = css`
   section.tight {
     gap: 8px;
   }
+  .opening {
+    display: grid;
+    gap: 10px;
+    justify-items: stretch;
+  }
+  .opening > .btn {
+    justify-self: start;
+  }
+  .opening + .opening {
+    padding-top: 12px;
+    border-top: 1px solid var(--zfp-divider);
+  }
   .section-title {
     margin: 0;
     display: flex;

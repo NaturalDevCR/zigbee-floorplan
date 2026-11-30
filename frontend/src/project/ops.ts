@@ -1,15 +1,22 @@
-import { add, bboxOf, dist, unionBBox } from "../geometry";
+import { add, bboxOf, dist, remapControl, roomPolyline, unionBBox, wallPolyline } from "../geometry";
+import { ITEM_CATALOG, isItemType, itemCorners } from "../items";
 import { isMaterialId } from "../materials";
+import { pruneSkylights } from "../roof";
 import { DEFAULT_RF } from "../rf/model";
 import type {
   Building,
   Floor,
   FloorBackground,
+  Item,
+  ItemType,
   MaterialId,
+  Opening,
   Placement,
   Project,
   Pt,
   RfSettings,
+  Roof,
+  RoofOpening,
   Room,
   Wall,
 } from "../types";
@@ -17,6 +24,82 @@ import type {
 export const DEFAULT_FLOOR_HEIGHT = 2.7;
 export const DEFAULT_WALL_THICKNESS = 0.15;
 const SAME_POINT = 1e-6;
+export const DEFAULT_DOOR_WIDTH = 0.9;
+/** meters; narrower openings are rejected */
+export const MIN_OPENING_WIDTH = 0.2;
+const MAX_OPENINGS_PER_WALL = 64;
+/** meters; cap on furniture width/depth when loading */
+const MAX_ITEM_SIZE = 100;
+
+/** True when an opening of `width` at `offset` (both in the wall's 0..1 parametrization,
+ * `width` converted via `wallLength`) would overlap any opening already in `existing`. */
+function overlapsOpening(offset: number, width: number, wallLength: number, existing: Opening[]): boolean {
+  if (wallLength <= 0) return true;
+  const halfT = width / 2 / wallLength;
+  const lo = offset - halfT;
+  const hi = offset + halfT;
+  return existing.some((o) => {
+    const oHalfT = o.width / 2 / wallLength;
+    return lo < o.offset + oHalfT && hi > o.offset - oHalfT;
+  });
+}
+
+/** True when an opening fits on a wall of `wallLength` without overhanging either end. */
+function fitsWall(offset: number, width: number, wallLength: number): boolean {
+  if (width + 0.1 > wallLength) return false;
+  const halfT = width / 2 / wallLength;
+  return offset - halfT >= -1e-9 && offset + halfT <= 1 + 1e-9;
+}
+
+/**
+ * Openings of `prev` re-fitted to the geometry of `next`: each door keeps its distance in
+ * meters from the end that stayed put (from the midpoint when both moved), then doors are
+ * packed so none overlaps or overhangs. Doors that no longer fit are dropped.
+ */
+export function refitOpenings(prev: Wall, next: Wall): Opening[] | undefined {
+  const openings = prev.openings;
+  if (!openings) return undefined;
+  const oldLength = dist(prev.a, prev.b);
+  const length = dist(next.a, next.b);
+  if (Math.abs(oldLength - length) < SAME_POINT) return openings;
+  const aMoved = dist(prev.a, next.a) > SAME_POINT;
+  const bMoved = dist(prev.b, next.b) > SAME_POINT;
+  const k = oldLength / length;
+  const remap = (t: number) =>
+    aMoved && !bMoved ? 1 - (1 - t) * k : bMoved && !aMoved ? t * k : 0.5 + (t - 0.5) * k;
+  const slots = openings
+    .filter((o) => o.width + 0.1 <= length)
+    .map((o) => ({ o, t: remap(o.offset), half: o.width / 2 / length }))
+    .sort((x, y) => x.t - y.t);
+  let hi = 0;
+  for (const s of slots) {
+    s.t = Math.min(Math.max(s.t, hi + s.half), 1 - s.half);
+    hi = s.t + s.half;
+  }
+  let lo = 1;
+  for (let i = slots.length - 1; i >= 0; i--) {
+    slots[i].t = Math.min(slots[i].t, lo - slots[i].half);
+    lo = slots[i].t - slots[i].half;
+  }
+  const fitted = new Map<Opening, number>();
+  hi = 0;
+  for (const s of slots) {
+    if (s.t - s.half < hi - 1e-9 || !fitsWall(s.t, s.o.width, length)) continue;
+    fitted.set(s.o, s.t);
+    hi = s.t + s.half;
+  }
+  const kept = openings.filter((o) => fitted.has(o)).map((o) => ({ ...o, offset: fitted.get(o)! }));
+  return kept.length ? kept : undefined;
+}
+
+/** `w` with new endpoints and its openings re-fitted to them. */
+function reshapeWall(w: Wall, a: Pt, b: Pt): Wall {
+  const { openings: _drop, curve: _curve, ...rest } = w;
+  const curve = w.curve && remapControl(w.curve, w.a, w.b, a, b);
+  const next: Wall = curve ? { ...rest, a, b, curve } : { ...rest, a, b };
+  const openings = refitOpenings(w, next);
+  return openings ? { ...next, openings } : next;
+}
 
 /** Random 12-hex id. Works outside secure contexts (plain-http HA). */
 export function newId(): string {
@@ -55,11 +138,12 @@ export function floorsOf(p: Project, buildingId: string | null | undefined): Flo
   return p.floors.filter((f) => f.buildingId === buildingId);
 }
 
-/** Bounding box of a floor's geometry and devices, in the floor's local coordinates. */
+/** Bounding box of a floor's geometry, furniture and devices, in the floor's local coordinates. */
 export function floorExtent(p: Project, floor: Floor) {
   return bboxOf([
-    ...floor.walls.flatMap((w) => [w.a, w.b]),
-    ...floor.rooms.flatMap((r) => r.points),
+    ...floor.walls.flatMap(wallPolyline),
+    ...floor.rooms.flatMap(roomPolyline),
+    ...(floor.items ?? []).flatMap(itemCorners),
     ...Object.values(p.placements).filter((pl) => pl.floorId === floor.id),
   ]);
 }
@@ -111,6 +195,19 @@ export function updateBuilding(p: Project, buildingId: string, patch: Partial<Om
   return { ...p, buildings: p.buildings.map((b) => (b.id === buildingId ? { ...b, ...patch } : b)) };
 }
 
+/** `f` without its ghost overlay reference. */
+function clearGhost(f: Floor): Floor {
+  const { ghostFloorId: _drop, ...rest } = f;
+  return rest;
+}
+
+/** `floors` minus the `gone` ones, with ghost references to them cleared. */
+function dropFloors(floors: Floor[], gone: Set<string>): Floor[] {
+  return floors
+    .filter((f) => !gone.has(f.id))
+    .map((f) => (f.ghostFloorId && gone.has(f.ghostFloorId) ? clearGhost(f) : f));
+}
+
 /** Removes a building with its floors and the device placements on them. */
 export function removeBuilding(p: Project, buildingId: string): Project {
   const gone = new Set(floorsOf(p, buildingId).map((f) => f.id));
@@ -118,7 +215,7 @@ export function removeBuilding(p: Project, buildingId: string): Project {
   return {
     ...p,
     buildings: p.buildings.filter((b) => b.id !== buildingId),
-    floors: p.floors.filter((f) => !gone.has(f.id)),
+    floors: dropFloors(p.floors, gone),
     placements,
   };
 }
@@ -147,11 +244,15 @@ export function updateFloor(p: Project, floorId: string, patch: Partial<Omit<Flo
   return { ...next, floors: sortFloors(next.floors) };
 }
 
+export function setGhostFloor(p: Project, floorId: string, ghostFloorId: string | undefined): Project {
+  return mapFloor(p, floorId, (f) => (ghostFloorId === undefined ? clearGhost(f) : { ...f, ghostFloorId }));
+}
+
 export function removeFloor(p: Project, floorId: string): Project {
   const placements = Object.fromEntries(
     Object.entries(p.placements).filter(([, pl]) => pl.floorId !== floorId),
   );
-  return { ...p, floors: p.floors.filter((f) => f.id !== floorId), placements };
+  return { ...p, floors: dropFloors(p.floors, new Set([floorId])), placements };
 }
 
 export function duplicateFloor(p: Project, floorId: string): { project: Project; floorId: string } {
@@ -165,8 +266,29 @@ export function duplicateFloor(p: Project, floorId: string): { project: Project;
     name: `${src.name} (2)`,
     level: top.level + 1,
     elevation: round(top.elevation + top.height),
-    walls: src.walls.map((w) => ({ ...w, id: newId() })),
-    rooms: src.rooms.map((r) => ({ ...r, id: newId(), points: r.points.map((pt) => ({ ...pt })) })),
+    walls: src.walls.map((w) => ({
+      ...w,
+      id: newId(),
+      ...(w.openings ? { openings: freshOpenings(w.openings) } : {}),
+      ...(w.curve ? { curve: { ...w.curve } } : {}),
+    })),
+    rooms: src.rooms.map((r) => ({
+      ...r,
+      id: newId(),
+      points: r.points.map((pt) => ({ ...pt })),
+      ...(r.curves ? { curves: r.curves.map((c) => (c ? { ...c } : null)) } : {}),
+      ...(r.roof
+        ? {
+            roof: {
+              ...r.roof,
+              ...(r.roof.openings
+                ? { openings: r.roof.openings.map((o) => ({ id: newId(), points: o.points.map((pt) => ({ ...pt })) })) }
+                : {}),
+            },
+          }
+        : {}),
+    })),
+    ...(src.items ? { items: src.items.map((it) => ({ ...it, id: newId() })) } : {}),
   };
   return { project: { ...p, floors: sortFloors([...p.floors, copy]) }, floorId: copy.id };
 }
@@ -180,6 +302,25 @@ export function setBackground(p: Project, floorId: string, bg: FloorBackground |
   });
 }
 
+/** World position of the full image's top-left pixel (bg.x/y is the top-left of the cropped area). */
+export function backgroundOrigin(bg: FloorBackground): Pt {
+  return { x: bg.x - (bg.crop?.x ?? 0) * bg.scale, y: bg.y - (bg.crop?.y ?? 0) * bg.scale };
+}
+
+export function setBackgroundCrop(p: Project, floorId: string, crop: FloorBackground["crop"] | undefined): Project {
+  return mapFloor(p, floorId, (f) => {
+    if (!f.background) return f;
+    const background = { ...f.background };
+    const s = background.scale;
+    const origin = backgroundOrigin(background);
+    background.x = origin.x + (crop?.x ?? 0) * s;
+    background.y = origin.y + (crop?.y ?? 0) * s;
+    if (crop) background.crop = { ...crop };
+    else delete background.crop;
+    return { ...f, background };
+  });
+}
+
 // ---------- walls & rooms ----------
 
 export function addWalls(
@@ -189,7 +330,7 @@ export function addWalls(
 ): { project: Project; ids: string[] } {
   const created = walls
     .filter((w) => dist(w.a, w.b) > SAME_POINT)
-    .map((w) => ({ ...w, id: newId() }));
+    .map((w) => ({ ...w, id: newId(), ...(w.openings ? { openings: freshOpenings(w.openings) } : {}) }));
   return {
     project: mapFloor(p, floorId, (f) => ({ ...f, walls: [...f.walls, ...created] })),
     ids: created.map((w) => w.id),
@@ -205,7 +346,82 @@ export function updateWalls(
   const set = new Set(ids);
   return mapFloor(p, floorId, (f) => ({
     ...f,
-    walls: f.walls.map((w) => (set.has(w.id) ? { ...w, ...patch } : w)),
+    walls: f.walls.map((w) => {
+      if (!set.has(w.id)) return w;
+      const merged = { ...w, ...patch };
+      return patch.a || patch.b ? reshapeWall({ ...merged, a: w.a, b: w.b }, merged.a, merged.b) : merged;
+    }),
+  }));
+}
+
+const freshOpenings = (openings: Opening[]): Opening[] => openings.map((o) => ({ ...o, id: newId() }));
+
+export function addOpening(
+  p: Project,
+  floorId: string,
+  wallId: string,
+  offset: number,
+  patch: Partial<Omit<Opening, "id" | "offset">> = {},
+): { project: Project; id: string | null } {
+  const floor = getFloor(p, floorId);
+  const wall = floor?.walls.find((w) => w.id === wallId);
+  if (!wall || wall.curve) return { project: p, id: null };
+  const width = patch.width ?? DEFAULT_DOOR_WIDTH;
+  const length = dist(wall.a, wall.b);
+  if (!(width >= MIN_OPENING_WIDTH) || width + 0.1 > length) return { project: p, id: null };
+  const existing = wall.openings ?? [];
+  if (overlapsOpening(offset, width, length, existing)) return { project: p, id: null };
+  const opening: Opening = {
+    id: newId(),
+    offset,
+    width,
+    material: patch.material ?? "wood",
+    swing: patch.swing ?? "right",
+  };
+  const project = mapFloor(p, floorId, (f) => ({
+    ...f,
+    walls: f.walls.map((w) => (w.id === wallId ? { ...w, openings: [...existing, opening] } : w)),
+  }));
+  return { project, id: opening.id };
+}
+
+export function updateOpening(
+  p: Project,
+  floorId: string,
+  wallId: string,
+  openingId: string,
+  patch: Partial<Omit<Opening, "id">>,
+): Project {
+  if (patch.offset !== undefined || patch.width !== undefined) {
+    const wall = getFloor(p, floorId)?.walls.find((w) => w.id === wallId);
+    const current = wall?.openings?.find((o) => o.id === openingId);
+    if (!wall || !current) return p;
+    const offset = patch.offset ?? current.offset;
+    const width = patch.width ?? current.width;
+    const length = dist(wall.a, wall.b);
+    if (!(width >= MIN_OPENING_WIDTH) || !fitsWall(offset, width, length)) return p;
+    const others = (wall.openings ?? []).filter((o) => o.id !== openingId);
+    if (overlapsOpening(offset, width, length, others)) return p;
+  }
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    walls: f.walls.map((w) =>
+      w.id === wallId && w.openings
+        ? { ...w, openings: w.openings.map((o) => (o.id === openingId ? { ...o, ...patch } : o)) }
+        : w,
+    ),
+  }));
+}
+
+export function removeOpening(p: Project, floorId: string, wallId: string, openingId: string): Project {
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    walls: f.walls.map((w) => {
+      if (w.id !== wallId) return w;
+      const { openings: _drop, ...rest } = w;
+      const openings = (w.openings ?? []).filter((o) => o.id !== openingId);
+      return openings.length ? { ...rest, openings } : rest;
+    }),
   }));
 }
 
@@ -222,21 +438,168 @@ export function addRoom(
 export function updateRoom(p: Project, floorId: string, id: string, patch: Partial<Omit<Room, "id">>): Project {
   return mapFloor(p, floorId, (f) => ({
     ...f,
-    rooms: f.rooms.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+    rooms: f.rooms.map((r) => {
+      if (r.id !== id) return r;
+      const next = { ...r, ...patch };
+      return "points" in patch || "curves" in patch ? pruneSkylights(next) : next;
+    }),
+  }));
+}
+
+export function setWallCurve(p: Project, floorId: string, wallId: string, control: Pt | undefined): Project {
+  const wall = getFloor(p, floorId)?.walls.find((w) => w.id === wallId);
+  if (!wall || (control && wall.openings?.length)) return p;
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    walls: f.walls.map((w) => {
+      if (w.id !== wallId) return w;
+      if (!control) {
+        const { curve: _drop, ...rest } = w;
+        return rest;
+      }
+      return { ...w, curve: { ...control } };
+    }),
+  }));
+}
+
+export function setRoomEdgeCurve(p: Project, floorId: string, roomId: string, edge: number, control: Pt | undefined): Project {
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    rooms: f.rooms.map((r) => {
+      if (r.id !== roomId || edge < 0 || edge >= r.points.length) return r;
+      const curves = r.points.map((_, i) => (i === edge ? (control ? { ...control } : null) : (r.curves?.[i] ?? null)));
+      if (!curves.some((c) => c)) {
+        const { curves: _drop, ...rest } = r;
+        return pruneSkylights(rest);
+      }
+      return pruneSkylights({ ...r, curves });
+    }),
+  }));
+}
+
+const samePts = (a: Pt[], b: Pt[]) => a.length === b.length && a.every((pt, i) => pt.x === b[i].x && pt.y === b[i].y);
+
+function sameRoof(a: Roof | undefined, b: Roof | undefined): boolean {
+  if (!a || !b) return a === b;
+  const ao = a.openings ?? [];
+  const bo = b.openings ?? [];
+  return (
+    a.shape === b.shape &&
+    a.lowHeight === b.lowHeight &&
+    a.highHeight === b.highHeight &&
+    a.ridgeAngleDeg === b.ridgeAngleDeg &&
+    ao.length === bo.length &&
+    ao.every((o, i) => o.id === bo[i].id && samePts(o.points, bo[i].points))
+  );
+}
+
+/** Sets (or clears) a room's roof; returns `p` itself when the roof would not change. */
+export function setRoomRoof(p: Project, floorId: string, roomId: string, roof: Roof | undefined): Project {
+  const room = getFloor(p, floorId)?.rooms.find((r) => r.id === roomId);
+  if (!room) return p;
+  let next: Roof | undefined;
+  if (roof) {
+    const { openings, ...rest } = roof;
+    next = { ...rest, highHeight: Math.max(roof.lowHeight, roof.highHeight), ...(openings?.length ? { openings } : {}) };
+  }
+  if (sameRoof(room.roof, next)) return p;
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    rooms: f.rooms.map((r) => {
+      if (r.id !== roomId) return r;
+      if (!next) {
+        const { roof: _drop, ...rest } = r;
+        return rest;
+      }
+      return { ...r, roof: next };
+    }),
+  }));
+}
+
+export function addRoofOpening(p: Project, floorId: string, roomId: string, points: Pt[]): { project: Project; id: string | null } {
+  const room = getFloor(p, floorId)?.rooms.find((r) => r.id === roomId);
+  if (!room?.roof) return { project: p, id: null };
+  const opening: RoofOpening = { id: newId(), points: points.map((pt) => ({ ...pt })) };
+  const roof = { ...room.roof, openings: [...(room.roof.openings ?? []), opening] };
+  return { project: setRoomRoof(p, floorId, roomId, roof), id: opening.id };
+}
+
+export function removeRoofOpening(p: Project, floorId: string, roomId: string, openingId: string): Project {
+  const room = getFloor(p, floorId)?.rooms.find((r) => r.id === roomId);
+  if (!room?.roof) return p;
+  return setRoomRoof(p, floorId, roomId, { ...room.roof, openings: (room.roof.openings ?? []).filter((o) => o.id !== openingId) });
+}
+
+/**
+ * `p` reduced to what the RF worker reads: furniture, backgrounds, ghost references,
+ * room labels and roofs are dropped so editing them doesn't trigger a recompute.
+ * Returns `p` itself when there is nothing to strip.
+ */
+export function rfProject(p: Project): Project {
+  const roomExtra = (r: Room) => r.roof !== undefined || r.labelPos !== undefined;
+  const floorExtra = (f: Floor) =>
+    f.items !== undefined || f.background !== undefined || f.ghostFloorId !== undefined || f.rooms.some(roomExtra);
+  if (!p.floors.some(floorExtra)) return p;
+  return {
+    ...p,
+    floors: p.floors.map((f) => {
+      if (!floorExtra(f)) return f;
+      const { items: _i, background: _b, ghostFloorId: _g, ...rest } = f;
+      return {
+        ...rest,
+        rooms: f.rooms.map((r) => {
+          if (!roomExtra(r)) return r;
+          const { roof: _r, labelPos: _l, ...room } = r;
+          return room;
+        }),
+      };
+    }),
+  };
+}
+
+export function addItem(p: Project, floorId: string, type: ItemType, at: Pt, name: string): { project: Project; id: string } {
+  const def = ITEM_CATALOG[type];
+  const item: Item = { id: newId(), type, name, x: at.x, y: at.y, width: def.width, depth: def.depth, rotation: 0 };
+  return { project: mapFloor(p, floorId, (f) => ({ ...f, items: [...(f.items ?? []), item] })), id: item.id };
+}
+
+export function updateItem(p: Project, floorId: string, id: string, patch: Partial<Omit<Item, "id">>): Project {
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    ...(f.items ? { items: f.items.map((it) => (it.id === id ? { ...it, ...patch } : it)) } : {}),
+  }));
+}
+
+export function moveRoomLabel(p: Project, floorId: string, id: string, pos: Pt | undefined): Project {
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    rooms: f.rooms.map((r) => {
+      if (r.id !== id) return r;
+      if (pos === undefined) {
+        const { labelPos: _drop, ...rest } = r;
+        return rest;
+      }
+      return { ...r, labelPos: { ...pos } };
+    }),
   }));
 }
 
 export function removeItems(p: Project, floorId: string, ids: string[]): Project {
   const set = new Set(ids);
-  return mapFloor(p, floorId, (f) => ({
-    ...f,
-    walls: f.walls.filter((w) => !set.has(w.id)),
-    rooms: f.rooms.filter((r) => !set.has(r.id)),
-  }));
+  return mapFloor(p, floorId, (f) => {
+    const { items: _drop, ...rest } = f;
+    const items = (f.items ?? []).filter((it) => !set.has(it.id));
+    return {
+      ...rest,
+      walls: f.walls.filter((w) => !set.has(w.id)),
+      rooms: f.rooms.filter((r) => !set.has(r.id)),
+      ...(items.length ? { items } : {}),
+    };
+  });
 }
 
 /**
- * Translate walls/rooms by delta. Endpoints of other walls that coincide with a
+ * Translate walls/rooms/items by delta. Endpoints of other walls that coincide with a
  * moved wall's endpoint follow, so connected walls stretch instead of tearing.
  */
 export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt): Project {
@@ -247,15 +610,44 @@ export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt)
     return {
       ...f,
       walls: f.walls.map((w) => {
-        if (set.has(w.id)) return { ...w, a: add(w.a, delta), b: add(w.b, delta) };
+        if (set.has(w.id)) return { ...w, a: add(w.a, delta), b: add(w.b, delta), ...(w.curve ? { curve: add(w.curve, delta) } : {}) };
         const fa = follows(w.a);
         const fb = follows(w.b);
         if (!fa && !fb) return w;
-        return { ...w, a: fa ? add(w.a, delta) : w.a, b: fb ? add(w.b, delta) : w.b };
+        return reshapeWall(w, fa ? add(w.a, delta) : w.a, fb ? add(w.b, delta) : w.b);
       }),
-      rooms: f.rooms.map((r) => (set.has(r.id) ? { ...r, points: r.points.map((pt) => add(pt, delta)) } : r)),
+      rooms: f.rooms.map((r) =>
+        set.has(r.id)
+          ? {
+              ...r,
+              points: r.points.map((pt) => add(pt, delta)),
+              ...(r.labelPos ? { labelPos: add(r.labelPos, delta) } : {}),
+              ...(r.curves ? { curves: r.curves.map((c) => (c ? add(c, delta) : null)) } : {}),
+              ...(r.roof?.openings
+                ? { roof: { ...r.roof, openings: r.roof.openings.map((o) => ({ ...o, points: o.points.map((pt) => add(pt, delta)) })) } }
+                : {}),
+            }
+          : r,
+      ),
+      ...(f.items ? { items: f.items.map((it) => (set.has(it.id) ? { ...it, x: it.x + delta.x, y: it.y + delta.y } : it)) } : {}),
     };
   });
+}
+
+function moveRoomVertex(r: Room, i: number, to: Pt): Room {
+  const points = r.points.map((pt, k) => (k === i ? { ...to } : pt));
+  if (!r.curves) return pruneSkylights({ ...r, points });
+  const n = r.points.length;
+  const prev = (i - 1 + n) % n;
+  const next = (i + 1) % n;
+  const curves = r.curves.map((c, k) => {
+    if (!c) return c;
+    if (k === prev) return remapControl(c, r.points[prev], r.points[i], r.points[prev], to) ?? null;
+    if (k === i) return remapControl(c, r.points[i], r.points[next], to, r.points[next]) ?? null;
+    return c;
+  });
+  const { curves: _drop, ...rest } = r;
+  return pruneSkylights(curves.some((c) => c) ? { ...rest, points, curves } : { ...rest, points });
 }
 
 export type VertexRef = { kind: "wall"; id: string; end: "a" | "b" } | { kind: "room"; id: string; index: number };
@@ -264,23 +656,20 @@ export type VertexRef = { kind: "wall"; id: string; end: "a" | "b" } | { kind: "
 export function moveVertex(p: Project, floorId: string, ref: VertexRef, to: Pt): Project {
   return mapFloor(p, floorId, (f) => {
     if (ref.kind === "room") {
-      return {
-        ...f,
-        rooms: f.rooms.map((r) =>
-          r.id === ref.id ? { ...r, points: r.points.map((pt, i) => (i === ref.index ? { ...to } : pt)) } : r,
-        ),
-      };
+      return { ...f, rooms: f.rooms.map((r) => (r.id === ref.id ? moveRoomVertex(r, ref.index, to) : r)) };
     }
     const wall = f.walls.find((w) => w.id === ref.id);
     if (!wall) return f;
     const from = wall[ref.end];
     return {
       ...f,
-      walls: f.walls.map((w) => ({
-        ...w,
-        a: dist(w.a, from) < SAME_POINT ? { ...to } : w.a,
-        b: dist(w.b, from) < SAME_POINT ? { ...to } : w.b,
-      })).filter((w) => dist(w.a, w.b) > SAME_POINT),
+      walls: f.walls
+        .map((w) => {
+          const ma = dist(w.a, from) < SAME_POINT;
+          const mb = dist(w.b, from) < SAME_POINT;
+          return ma || mb ? reshapeWall(w, ma ? { ...to } : w.a, mb ? { ...to } : w.b) : w;
+        })
+        .filter((w) => dist(w.a, w.b) > SAME_POINT),
     };
   });
 }
@@ -314,43 +703,137 @@ const num = (v: unknown, fallback: number): number =>
 const isPt = (v: unknown): v is Pt =>
   !!v && typeof v === "object" && Number.isFinite((v as Pt).x) && Number.isFinite((v as Pt).y) &&
   typeof (v as Pt).x === "number" && typeof (v as Pt).y === "number";
+const wrapDeg = (v: number) => ((v % 360) + 360) % 360;
 const str = (v: unknown, fallback: string) => (typeof v === "string" && v ? v : fallback);
 const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
+function normOpening(raw: unknown): Opening | null {
+  const o = obj(raw);
+  const offset = num(o.offset, NaN);
+  const width = num(o.width, NaN);
+  if (!Number.isFinite(offset) || offset < 0 || offset > 1) return null;
+  if (!Number.isFinite(width) || width < MIN_OPENING_WIDTH) return null;
+  const swing = o.swing === "left" || o.swing === "right" || o.swing === "none" ? o.swing : "right";
+  return { id: str(o.id, newId()), offset, width, material: isMaterialId(o.material) ? o.material : "wood", swing };
+}
+
 function normWall(raw: unknown): Wall | null {
   const w = obj(raw);
   if (!isPt(w.a) || !isPt(w.b) || dist(w.a, w.b) <= SAME_POINT) return null;
-  return {
+  const wall: Wall = {
     id: str(w.id, newId()),
     a: { x: w.a.x, y: w.a.y },
     b: { x: w.b.x, y: w.b.y },
     thickness: Math.max(0.02, num(w.thickness, DEFAULT_WALL_THICKNESS)),
     material: isMaterialId(w.material) ? w.material : "drywall",
   };
+  if (isPt(w.curve)) wall.curve = { x: w.curve.x, y: w.curve.y };
+  const length = dist(wall.a, wall.b);
+  const openings: Opening[] = [];
+  if (Array.isArray(w.openings)) {
+    for (const item of w.openings) {
+      if (openings.length >= MAX_OPENINGS_PER_WALL) break;
+      const parsed = normOpening(item);
+      if (!parsed || !fitsWall(parsed.offset, parsed.width, length)) continue;
+      if (overlapsOpening(parsed.offset, parsed.width, length, openings)) continue;
+      openings.push(parsed);
+    }
+  }
+  if (openings.length) wall.openings = openings;
+  if (wall.openings && wall.curve) delete wall.curve;
+  return wall;
+}
+
+function normRoof(raw: unknown): Roof | undefined {
+  const r = obj(raw);
+  if (r.shape !== "flat" && r.shape !== "shed" && r.shape !== "gable") return undefined;
+  const lowHeight = Math.max(0.5, num(r.lowHeight, DEFAULT_FLOOR_HEIGHT));
+  const roof: Roof = {
+    shape: r.shape,
+    lowHeight,
+    highHeight: Math.max(lowHeight, num(r.highHeight, lowHeight)),
+    ridgeAngleDeg: wrapDeg(num(r.ridgeAngleDeg, 0)),
+  };
+  if (Array.isArray(r.openings)) {
+    const openings = r.openings
+      .map((o): RoofOpening | null => {
+        const oo = obj(o);
+        const pts: unknown[] = Array.isArray(oo.points) ? oo.points : [];
+        if (pts.length < 3 || !pts.every(isPt)) return null;
+        return { id: str(oo.id, newId()), points: (pts as Pt[]).map((pt) => ({ x: pt.x, y: pt.y })) };
+      })
+      .filter((o): o is RoofOpening => !!o);
+    if (openings.length) roof.openings = openings;
+  }
+  return roof;
 }
 
 function normRoom(raw: unknown): Room | null {
   const r = obj(raw);
   const points = Array.isArray(r.points) ? r.points.filter(isPt).map((pt) => ({ x: pt.x, y: pt.y })) : [];
   if (points.length < 3) return null;
-  return { id: str(r.id, newId()), name: str(r.name, ""), points };
+  const room: Room = { id: str(r.id, newId()), name: str(r.name, ""), points };
+  if (isPt(r.labelPos)) room.labelPos = { x: r.labelPos.x, y: r.labelPos.y };
+  if (Array.isArray(r.curves) && r.curves.length === points.length) {
+    const curves = r.curves.map((c) => (isPt(c) ? { x: c.x, y: c.y } : null));
+    if (curves.some((c) => c)) room.curves = curves;
+  }
+  const roof = normRoof(r.roof);
+  if (roof) room.roof = roof;
+  return room;
+}
+
+function normCrop(raw: unknown, width: number, height: number): FloorBackground["crop"] | undefined {
+  const c = obj(raw);
+  const x = num(c.x, NaN);
+  const y = num(c.y, NaN);
+  const w = num(c.w, NaN);
+  const h = num(c.h, NaN);
+  if (![x, y, w, h].every(Number.isFinite)) return undefined;
+  if (w <= 0 || h <= 0) return undefined;
+  if (x < 0 || y < 0 || x + w > width + 1e-6 || y + h > height + 1e-6) return undefined;
+  return { x, y, w, h };
 }
 
 function normBackground(raw: unknown): FloorBackground | undefined {
   const b = obj(raw);
   if (typeof b.imageId !== "string" || !/^[0-9a-f]{32}$/.test(b.imageId)) return undefined;
   if (!(num(b.width, 0) > 0) || !(num(b.height, 0) > 0)) return undefined;
-  return {
+  const width = num(b.width, 0);
+  const height = num(b.height, 0);
+  const bg: FloorBackground = {
     imageId: b.imageId,
-    width: num(b.width, 0),
-    height: num(b.height, 0),
+    width,
+    height,
     x: num(b.x, 0),
     y: num(b.y, 0),
     scale: num(b.scale, 0.01) > 0 ? num(b.scale, 0.01) : 0.01,
     rotation: num(b.rotation, 0),
     opacity: Math.min(1, Math.max(0, num(b.opacity, 0.5))),
     visible: b.visible !== false,
+  };
+  const crop = normCrop(b.crop, width, height);
+  if (crop) bg.crop = crop;
+  return bg;
+}
+
+function normItem(raw: unknown): Item | null {
+  const it = obj(raw);
+  if (!isItemType(it.type)) return null;
+  const x = num(it.x, NaN);
+  const y = num(it.y, NaN);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const def = ITEM_CATALOG[it.type];
+  return {
+    id: str(it.id, newId()),
+    type: it.type,
+    name: typeof it.name === "string" ? it.name : "",
+    x,
+    y,
+    width: Math.min(MAX_ITEM_SIZE, Math.max(0.1, num(it.width, def.width))),
+    depth: Math.min(MAX_ITEM_SIZE, Math.max(0.1, num(it.depth, def.depth))),
+    rotation: wrapDeg(num(it.rotation, 0)),
   };
 }
 
@@ -371,6 +854,9 @@ function normFloor(raw: unknown, index: number): Floor | null {
   };
   const bg = normBackground(f.background);
   if (bg) floor.background = bg;
+  if (typeof f.ghostFloorId === "string" && f.ghostFloorId) floor.ghostFloorId = f.ghostFloorId;
+  const items = Array.isArray(f.items) ? f.items.map(normItem).filter((it): it is Item => !!it) : [];
+  if (items.length) floor.items = items;
   return floor;
 }
 
@@ -399,6 +885,10 @@ export function normalizeProject(raw: unknown, opts: { defaultBuildingName?: str
   const floors = sortFloors(
     (Array.isArray(r.floors) ? r.floors : []).map(normFloor).filter((f): f is Floor => !!f),
   );
+  const liveFloorIds = new Set(floors.map((fl) => fl.id));
+  for (const fl of floors) {
+    if (fl.ghostFloorId && (fl.ghostFloorId === fl.id || !liveFloorIds.has(fl.ghostFloorId))) delete fl.ghostFloorId;
+  }
   const known = new Set(buildings.map((b) => b.id));
   const orphans = floors.filter((f) => !known.has(f.buildingId));
   if (orphans.length) {

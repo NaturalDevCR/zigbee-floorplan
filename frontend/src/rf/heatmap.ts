@@ -1,4 +1,4 @@
-import { bboxOf, pointInPolygon, unionBBox } from "../geometry";
+import { bboxOf, pointInPolygon, roomPolyline, unionBBox, wallPolyline } from "../geometry";
 import type { Pt } from "../types";
 import { RX_HEIGHT, type ModelParams, type RfScene } from "./model";
 
@@ -29,11 +29,12 @@ export function computeHeatmap(scene: RfScene, floorId: string, p: ModelParams):
   if (!info) return null;
   const { floor } = info;
   const rooms = floor.rooms.filter((r) => r.points.length >= 3);
+  const outlines = rooms.map(roomPolyline);
   const nodesHere = [...scene.nodes.values()].filter((n) => n.floorId === floorId).map((n) => n.pos);
 
   let box = rooms.length
-    ? bboxOf(rooms.flatMap((r) => r.points))
-    : bboxOf(floor.walls.flatMap((w) => [w.a, w.b]));
+    ? bboxOf(outlines.flat())
+    : bboxOf(floor.walls.flatMap((w) => wallPolyline(w)));
   if (!rooms.length) box = unionBBox(box, bboxOf(nodesHere));
   if (!box || !scene.emitters.length) return null;
 
@@ -62,7 +63,7 @@ export function computeHeatmap(scene: RfScene, floorId: string, p: ModelParams):
     for (let c = 0; c < cols; c++) {
       const i = r * cols + c;
       const pt = cellCenter(heat, c, r);
-      const inside = rooms.length ? rooms.some((room) => pointInPolygon(pt, room.points)) : true;
+      const inside = rooms.length ? outlines.some((poly) => pointInPolygon(pt, poly)) : true;
       heat.mask[i] = inside ? 1 : 0;
       heat.values[i] = inside ? scene.bestRssi(floorId, pt, RX_HEIGHT, p) : -Infinity;
     }

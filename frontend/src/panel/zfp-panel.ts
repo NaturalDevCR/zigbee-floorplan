@@ -7,10 +7,12 @@ import { FloorplanController, type Notice } from "../data/controller";
 import type { HomeAssistant } from "../data/hass";
 import { dist } from "../geometry";
 import { relativeTime, translator, type I18nKey, type Translate } from "../i18n";
+import { ITEM_CATALOG, ITEM_TYPES } from "../items";
 import { WALL_MATERIALS, materialDb } from "../materials";
 import {
   addBuilding,
   addFloor,
+  backgroundOrigin,
   duplicateFloor,
   floorsAtLevel,
   floorsOf,
@@ -18,19 +20,26 @@ import {
   getFloor,
   removeBuilding,
   removeFloor,
+  removeOpening,
+  removeRoofOpening,
+  setRoomRoof,
   siteLevels,
   updateBuilding,
   setBackground,
+  setGhostFloor,
   unplaceDevice,
   updateFloor,
+  updateItem,
+  updateOpening,
   updatePlacement,
   updateRoom,
   updateSettings,
   updateWalls,
+  rfProject,
 } from "../project/ops";
 import { RfClient } from "../rf/client";
 import type { RfResult } from "../rf/engine";
-import type { MaterialId, Project, Pt } from "../types";
+import type { ItemType, MaterialId, Project, Pt } from "../types";
 import "../ui/device-detail";
 import "../ui/dialog";
 import type { ZfpDialog } from "../ui/dialog";
@@ -61,6 +70,8 @@ import {
   mdiUndo,
   mdiUpload,
   mdiVectorPolygon,
+  mdiDoor,
+  mdiSofaOutline,
   mdiWall,
   mdiEyeOutline,
   mdiEyeOffOutline,
@@ -135,6 +146,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     _buildingMenu: { state: true },
     _wallMaterial: { state: true },
     _wallThickness: { state: true },
+    _itemType: { state: true },
     _gridSize: { state: true },
     _highlight: { state: true },
     _search: { state: true },
@@ -163,6 +175,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
   declare _buildingMenu: boolean;
   declare _wallMaterial: MaterialId;
   declare _wallThickness: number;
+  declare _itemType: ItemType;
   declare _gridSize: number;
   declare _highlight: string | null;
   declare _search: string;
@@ -198,6 +211,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._imageUrls = {};
     this._wallMaterial = prefs.wallMaterial ?? "brick";
     this._wallThickness = prefs.wallThickness ?? 0.15;
+    this._itemType = "chair";
     this._gridSize = prefs.gridSize ?? 0.25;
     this._highlight = null;
     this._search = "";
@@ -284,6 +298,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     const valid = new Set([
       ...(getFloor(ctrl.project, this._floorId)?.walls.map((w) => w.id) ?? []),
       ...(getFloor(ctrl.project, this._floorId)?.rooms.map((r) => r.id) ?? []),
+      ...(getFloor(ctrl.project, this._floorId)?.items?.map((it) => it.id) ?? []),
       ...Object.keys(ctrl.project.placements).map((i) => DEVICE_PREFIX + i),
       ...(ctrl.network?.devices.map((d) => DEVICE_PREFIX + d.ieee) ?? []),
     ]);
@@ -313,7 +328,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     if (!ctrl?.ready || !floorIds.length || !this.rfClient) return;
     const network = ctrl.network;
     this.rfClient.request({
-      project: ctrl.project,
+      project: rfProject(ctrl.project),
       devices: (network?.devices ?? []).map((d) => ({ ieee: d.ieee, type: d.type })),
       links: network?.links ?? [],
       floorIds,
@@ -401,7 +416,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._site = false;
     this._selection = [];
     this._placing = null;
-    if (this._tool === "calibrate" || this._tool === "image") this._tool = "select";
+    if (this._tool === "calibrate" || this._tool === "image" || this._tool === "crop" || this._tool === "skylight") this._tool = "select";
     if (this._tab === "buildings") this._tab = "floor";
     this.afterViewChange();
   }
@@ -554,13 +569,14 @@ export class ZigbeeFloorplanPanel extends LitElement {
         const imageId = await this.ctrl!.api.uploadImage(img.blob, img.name);
         const existing = floor.background;
         const scale = existing ? (existing.width * existing.scale) / img.width : 15 / img.width;
+        const origin = existing ? backgroundOrigin(existing) : { x: 0, y: 0 };
         this.edit((p) =>
           setBackground(p, floor.id, {
             imageId,
             width: img.width,
             height: img.height,
-            x: existing?.x ?? 0,
-            y: existing?.y ?? 0,
+            x: origin.x,
+            y: origin.y,
             scale,
             rotation: 0,
             opacity: existing?.opacity ?? 0.55,
@@ -704,7 +720,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       return;
     }
     if (mod || ev.altKey) return;
-    const tools: Record<string, ToolId> = { v: "select", w: "wall", r: "room", m: "measure", h: "pan", c: "calibrate" };
+    const tools: Record<string, ToolId> = { v: "select", w: "wall", r: "room", d: "door", i: "item", m: "measure", h: "pan", c: "calibrate" };
     if (editing && tools[key]) {
       if (key === "c" && !getFloor(this.project, this._floorId)?.background) return;
       this.setTool(tools[key]);
@@ -898,6 +914,8 @@ export class ZigbeeFloorplanPanel extends LitElement {
       ${tool("select", mdiCursorDefaultOutline, "tool.select", "V")}
       ${tool("wall", mdiWall, "tool.wall", "W")}
       ${tool("room", mdiVectorPolygon, "tool.room", "R")}
+      ${tool("door", mdiDoor, "tool.door", "D", !floor)}
+      ${tool("item", mdiSofaOutline, "tool.item", "I", !floor)}
       ${tool("measure", mdiRuler, "tool.measure", "M")}
       ${tool("calibrate", mdiRulerSquareCompass, "tool.calibrate", "C", !floor?.background)}
       ${tool("pan", mdiHandBackRightOutline, "tool.pan", "H")}
@@ -924,6 +942,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       .t=${this.t}
       .wallMaterial=${this._wallMaterial}
       .wallThickness=${this._wallThickness}
+      .itemType=${this._itemType}
       .gridSize=${this._gridSize}
       .highlight=${this._highlight}
       .editHint=${!!this.ctrl?.canEdit && this._mode === "view"}
@@ -975,7 +994,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
         <button class="fab ${this._layersOpen ? "active" : ""}" @click=${() => (this._layersOpen = !this._layersOpen)}>
           ${icon(mdiLayersOutline, 18)}<span>${t("layers.title")}</span></button>
         ${this._layersOpen ? this.renderLayers() : nothing}
-        ${this.canEdit && !this._site && (this._tool === "wall" || this._tool === "room" || this._tool === "select")
+        ${this.canEdit && !this._site && (this._tool === "wall" || this._tool === "room" || this._tool === "select" || this._tool === "item")
           ? this.renderToolOptions()
           : nothing}
       </div>
@@ -1007,6 +1026,8 @@ export class ZigbeeFloorplanPanel extends LitElement {
       ${toggle("labels", "layers.labels")}
       ${toggle("suggestions", "layers.suggestions")}
       ${toggle("background", "layers.background")}
+      ${toggle("ghost", "layers.ghost_floor")}
+      ${toggle("roof", "layers.roof")}
       <div class="segmented full">
         <button class=${this._linkMode === "tree" ? "active" : ""} @click=${() => {
           this._linkMode = "tree";
@@ -1038,6 +1059,13 @@ export class ZigbeeFloorplanPanel extends LitElement {
             }}>
               ${[0.08, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4].map((v) => html`<option value=${v} ?selected=${v === this._wallThickness}>${v * 100} cm</option>`)}
             </select>`
+        : nothing}
+      ${this._tool === "item"
+        ? html`<div class="item-palette">
+            ${ITEM_TYPES.map((type) => html`<button class="icon-btn ${this._itemType === type ? "active" : ""}"
+              title=${t(`item.${type}` as I18nKey)} aria-label=${t(`item.${type}` as I18nKey)}
+              @click=${() => (this._itemType = type)}>${icon(ITEM_CATALOG[type].icon, 20)}</button>`)}
+          </div>`
         : nothing}
       <select title="Grid" @change=${(e: Event) => {
         this._gridSize = parseFloat((e.target as HTMLSelectElement).value);
@@ -1087,9 +1115,15 @@ export class ZigbeeFloorplanPanel extends LitElement {
       activeTool: this._tool,
       edit: this.edit,
       editWalls: (ids, patch) => this.edit((p) => updateWalls(p, fid, ids, patch)),
+      editOpening: (wallId, openingId, patch) => this.edit((p) => updateOpening(p, fid, wallId, openingId, patch)),
+      removeOpening: (wallId, openingId) => this.edit((p) => removeOpening(p, fid, wallId, openingId)),
       editRoom: (id, patch) => this.edit((p) => updateRoom(p, fid, id, patch)),
+      editRoof: (roomId, roof) => this.edit((p) => setRoomRoof(p, fid, roomId, roof)),
+      removeSkylight: (roomId, id) => this.edit((p) => removeRoofOpening(p, fid, roomId, id)),
+      editItem: (id, patch) => this.edit((p) => updateItem(p, fid, id, patch)),
       editPlacement: (ieee, patch) => this.edit((p) => updatePlacement(p, ieee, patch)),
       editFloor: (patch) => this.edit((p) => updateFloor(p, fid, patch)),
+      setGhostFloor: (ghostFloorId) => this.edit((p) => setGhostFloor(p, fid, ghostFloorId)),
       editSettings: (patch) => this.edit((p) => updateSettings(p, patch)),
       setSearch: (v) => (this._search = v),
       openDevice: (ieee) => this.openDevice(ieee),
@@ -1587,6 +1621,14 @@ export class ZigbeeFloorplanPanel extends LitElement {
         background: var(--zfp-surface);
         box-shadow: var(--zfp-shadow);
         border: 1px solid var(--zfp-divider);
+      }
+      .item-palette {
+        display: flex;
+        gap: 2px;
+      }
+      .item-palette .icon-btn {
+        width: 28px;
+        height: 28px;
       }
       .tool-options select {
         height: 28px;

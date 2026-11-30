@@ -24,7 +24,7 @@ There is also a visual editor: add the card from the dashboard editor and pick *
 | `level` | first level | Level to start on, in a `building: site` card. |
 | `height` | `420` | Height of the plan in pixels (minimum 150). |
 | `links` | `tree` | `tree` draws each device's route to the coordinator; `all` draws every neighbor link. |
-| `layers` | `heatmap, links, labels, background` | Any of `heatmap`, `links`, `labels`, `background`, `suggestions`. |
+| `layers` | `heatmap, links, labels, background, roof` | Any of `heatmap`, `links`, `labels`, `background`, `suggestions`, `roof`. |
 | `show_floor_tabs` | `true` | Show the floor (or level) tabs when there is more than one. |
 
 Clicking a device opens a sheet with its link quality, estimated signal, route, neighbors and a button to open the device in Home Assistant.

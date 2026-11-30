@@ -1,12 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   bboxOf,
+  controlFromMidpoint,
+  curveMidpoint,
   distToSegment,
+  doorSymbol,
+  flattenEdge,
   pointInPolygon,
   polygonArea,
+  polylineLength,
   projectOnSegment,
+  remapControl,
+  roomLabelAnchor,
+  roomPolyline,
   segIntersect,
   segIntersectPoint,
+  wallPolyline,
+  wallSegmentsExcludingOpenings,
 } from "../src/geometry";
 
 const p = (x: number, y: number) => ({ x, y });
@@ -60,5 +70,195 @@ describe("segments", () => {
   it("bbox", () => {
     expect(bboxOf([p(1, 2), p(-1, 5)])).toEqual({ minX: -1, minY: 2, maxX: 1, maxY: 5 });
     expect(bboxOf([])).toBeNull();
+  });
+});
+
+describe("roomLabelAnchor", () => {
+  const room = { id: "r1", name: "Kitchen", points: [p(0, 0), p(4, 0), p(4, 3), p(0, 3)] };
+
+  it("uses labelPos when set and inside the polygon", () => {
+    expect(roomLabelAnchor({ ...room, labelPos: p(2, 1) }, 40)).toEqual(p(2, 1));
+  });
+
+  it("falls back to 10px/18px in from the top-left corner when labelPos is absent", () => {
+    expect(roomLabelAnchor(room, 40)).toEqual(p(0.25, 0.45));
+  });
+
+  it("falls back to the centroid when a stored labelPos is outside the polygon", () => {
+    expect(roomLabelAnchor({ ...room, labelPos: p(100, 100) }, 40)).toEqual(p(2, 1.5));
+  });
+
+  it("applies the offset to both the room and a stored labelPos", () => {
+    expect(roomLabelAnchor({ ...room, labelPos: p(2, 1) }, 40, p(10, 20))).toEqual(p(12, 21));
+  });
+});
+
+describe("wallSegmentsExcludingOpenings", () => {
+  const wall = { id: "w1", a: p(0, 0), b: p(10, 0), thickness: 0.1, material: "drywall" as const };
+
+  it("returns the whole wall when there are no openings", () => {
+    expect(wallSegmentsExcludingOpenings(wall)).toEqual([{ a: p(0, 0), b: p(10, 0) }]);
+  });
+
+  it("splits the wall into two segments around a single opening", () => {
+    const withOpening = { ...wall, openings: [{ id: "o1", offset: 0.5, width: 2, material: "wood" as const, swing: "right" as const }] };
+    const segs = wallSegmentsExcludingOpenings(withOpening);
+    expect(segs).toEqual([
+      { a: p(0, 0), b: p(4, 0) },
+      { a: p(6, 0), b: p(10, 0) },
+    ]);
+  });
+
+  it("handles an opening flush against one end (no segment on that side)", () => {
+    const withOpening = { ...wall, openings: [{ id: "o1", offset: 0.1, width: 2, material: "wood" as const, swing: "right" as const }] };
+    const segs = wallSegmentsExcludingOpenings(withOpening);
+    expect(segs).toEqual([{ a: p(2, 0), b: p(10, 0) }]);
+  });
+
+  it("handles multiple openings in any input order", () => {
+    const withOpenings = {
+      ...wall,
+      openings: [
+        { id: "o2", offset: 0.8, width: 1, material: "wood" as const, swing: "right" as const },
+        { id: "o1", offset: 0.2, width: 1, material: "wood" as const, swing: "right" as const },
+      ],
+    };
+    const round = (pt: { x: number; y: number }) => p(Math.round(pt.x * 1e9) / 1e9, Math.round(pt.y * 1e9) / 1e9);
+    const segs = wallSegmentsExcludingOpenings(withOpenings).map((s) => ({ a: round(s.a), b: round(s.b) }));
+    expect(segs).toEqual([
+      { a: p(0, 0), b: p(1.5, 0) },
+      { a: p(2.5, 0), b: p(7.5, 0) },
+      { a: p(8.5, 0), b: p(10, 0) },
+    ]);
+  });
+});
+
+/** Center of an SVG elliptical arc with rx = ry = r (SVG 1.1 implementation notes, F.6.5). */
+function arcCenter(from: { x: number; y: number }, to: { x: number; y: number }, r: number, largeArc: 0 | 1, sweep: 0 | 1) {
+  const mx = (from.x - to.x) / 2;
+  const my = (from.y - to.y) / 2;
+  const k2 = Math.max(0, (r * r - mx * mx - my * my) / (mx * mx + my * my));
+  const k = (largeArc === sweep ? -1 : 1) * Math.sqrt(k2);
+  const cx = k * my;
+  const cy = -k * mx;
+  return p(cx + (from.x + to.x) / 2, cy + (from.y + to.y) / 2);
+}
+
+describe("doorSymbol", () => {
+  const door = (swing: "left" | "right" | "none") => ({ id: "o", offset: 0.5, width: 1, material: "wood" as const, swing });
+  const walls = [
+    { id: "h", a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" as const },
+    { id: "v", a: p(1, 5), b: p(1, 1), thickness: 0.1, material: "drywall" as const },
+    { id: "d", a: p(0, 0), b: p(3, 4), thickness: 0.1, material: "drywall" as const },
+  ];
+
+  it("spans the opening between its two jambs", () => {
+    const s = doorSymbol(walls[0], door("none"))!;
+    expect(s.jambs[0].x).toBeCloseTo(1.5);
+    expect(s.jambs[1].x).toBeCloseTo(2.5);
+    expect(s.swing).toBeNull();
+  });
+
+  for (const wall of walls) {
+    for (const swing of ["left", "right"] as const) {
+      it(`draws a quarter-circle swing centered on the hinge (${wall.id}, ${swing})`, () => {
+        const s = doorSymbol(wall, door(swing))!.swing!;
+        const r = 1;
+        const leaf = { x: s.leafEnd.x - s.hinge.x, y: s.leafEnd.y - s.hinge.y };
+        const closed = { x: s.arcStart.x - s.hinge.x, y: s.arcStart.y - s.hinge.y };
+        // leaf has the opening's width and stands perpendicular to the wall
+        expect(Math.hypot(leaf.x, leaf.y)).toBeCloseTo(r);
+        expect(Math.hypot(closed.x, closed.y)).toBeCloseTo(r);
+        expect(leaf.x * closed.x + leaf.y * closed.y).toBeCloseTo(0);
+        expect(s.radius).toBeCloseTo(r);
+        // the SVG arc (large-arc 0 + sweep flag) is centered on the hinge, not its mirror
+        const c = arcCenter(s.arcStart, s.leafEnd, s.radius, 0, s.sweep);
+        expect(c.x).toBeCloseTo(s.hinge.x);
+        expect(c.y).toBeCloseTo(s.hinge.y);
+      });
+    }
+
+    it(`swings both hands into the same side of the wall (${wall.id})`, () => {
+      const l = doorSymbol(wall, door("left"))!.swing!;
+      const r = doorSymbol(wall, door("right"))!.swing!;
+      const dir = { x: wall.b.x - wall.a.x, y: wall.b.y - wall.a.y };
+      const side = (pt: { x: number; y: number }) => Math.sign(dir.x * (pt.y - wall.a.y) - dir.y * (pt.x - wall.a.x));
+      expect(side(l.leafEnd)).toBe(side(r.leafEnd));
+      expect(side(l.leafEnd)).not.toBe(0);
+      expect(l.hinge).not.toEqual(r.hinge);
+    });
+  }
+});
+
+describe("curves", () => {
+  it("flattenEdge is just the endpoints for a straight edge", () => {
+    expect(flattenEdge(p(0, 0), p(2, 0), undefined)).toEqual([p(0, 0), p(2, 0)]);
+    expect(flattenEdge(p(0, 0), p(2, 0), null)).toEqual([p(0, 0), p(2, 0)]);
+  });
+
+  it("flattenEdge samples a quadratic Bézier including both ends", () => {
+    const pts = flattenEdge(p(0, 0), p(2, 0), p(1, 2), 4);
+    expect(pts).toHaveLength(5);
+    expect(pts[0]).toEqual(p(0, 0));
+    expect(pts[4]).toEqual(p(2, 0));
+    expect(pts[2]).toEqual(p(1, 1));
+  });
+
+  it("curveMidpoint and controlFromMidpoint are inverses", () => {
+    const a = p(0, 0);
+    const b = p(4, 0);
+    const c = p(2, 3);
+    const m = curveMidpoint(a, b, c);
+    expect(m).toEqual(p(2, 1.5));
+    expect(controlFromMidpoint(a, b, m)).toEqual(c);
+  });
+
+  it("roomPolyline equals points when nothing is curved", () => {
+    const room = { id: "r", name: "", points: [p(0, 0), p(2, 0), p(2, 2), p(0, 2)] };
+    expect(roomPolyline(room)).toBe(room.points);
+    expect(roomPolyline({ ...room, curves: [null, null, null, null] })).toBe(room.points);
+  });
+
+  it("roomPolyline area follows an outward-bowed edge", () => {
+    // 2x2 square, bottom edge (0,0)->(2,0) bowed down with control (1,-2):
+    // parabolic segment area = 2/3 * triangle(a, control, b) = 2/3 * 2 = 4/3
+    const room = { id: "r", name: "", points: [p(0, 0), p(2, 0), p(2, 2), p(0, 2)], curves: [p(1, -2), null, null, null] };
+    expect(polygonArea(roomPolyline(room))).toBeCloseTo(4 + 4 / 3, 1);
+  });
+
+  it("polylineLength sums segment lengths", () => {
+    expect(polylineLength([p(0, 0)])).toBe(0);
+    expect(polylineLength([p(0, 0), p(3, 0), p(3, 4)])).toBe(7);
+    const arc = { id: "w", a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" as const, curve: p(2, 2) };
+    expect(polylineLength(wallPolyline(arc))).toBeGreaterThan(4.5);
+  });
+
+  it("wallPolyline is [a, b] for a straight wall", () => {
+    const w = { id: "w", a: p(0, 0), b: p(3, 0), thickness: 0.1, material: "drywall" as const };
+    expect(wallPolyline(w)).toEqual([p(0, 0), p(3, 0)]);
+    expect(wallPolyline({ ...w, curve: p(1.5, 1) })).toHaveLength(13);
+  });
+});
+
+describe("remapControl", () => {
+  it("returns the same point when the chord is unchanged", () => {
+    const c = p(2, 2);
+    expect(remapControl(c, p(0, 0), p(4, 0), p(0, 0), p(4, 0))).toBe(c);
+  });
+
+  it("scales the bow with the chord", () => {
+    expect(remapControl(p(2, 2), p(0, 0), p(4, 0), p(0, 0), p(8, 0))).toEqual(p(4, 4));
+  });
+
+  it("rotates the bow with the chord", () => {
+    expect(remapControl(p(2, 2), p(0, 0), p(4, 0), p(0, 0), p(0, 4))).toEqual(p(-2, 2));
+  });
+
+  it("translates with the chord", () => {
+    expect(remapControl(p(2, 2), p(0, 0), p(4, 0), p(1, 3), p(5, 3))).toEqual(p(3, 5));
+  });
+
+  it("is undefined for a collapsed chord", () => {
+    expect(remapControl(p(2, 2), p(0, 0), p(4, 0), p(1, 1), p(1, 1))).toBeUndefined();
   });
 });

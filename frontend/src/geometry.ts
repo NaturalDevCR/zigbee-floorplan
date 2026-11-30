@@ -1,4 +1,4 @@
-import type { Pt } from "./types";
+import type { Opening, Pt, Room, Wall } from "./types";
 
 export interface BBox {
   minX: number;
@@ -102,6 +102,143 @@ export function polygonCentroid(poly: Pt[]): Pt {
     y += p.y;
   }
   return { x: x / poly.length, y: y / poly.length };
+}
+
+/** A wall's straight sub-segments that actually have material, with each door/
+ * window opening's span cut out. A wall with no openings returns itself whole. */
+export function wallSegmentsExcludingOpenings(wall: Wall): { a: Pt; b: Pt }[] {
+  const openings = wall.openings;
+  if (!openings?.length) return [{ a: wall.a, b: wall.b }];
+  const total = dist(wall.a, wall.b);
+  if (total <= EPS) return [{ a: wall.a, b: wall.b }];
+  const cuts = openings
+    .map((o): [number, number] => {
+      const halfT = o.width / 2 / total;
+      return [Math.max(0, o.offset - halfT), Math.min(1, o.offset + halfT)];
+    })
+    .sort((x, y) => x[0] - y[0]);
+  const segs: { a: Pt; b: Pt }[] = [];
+  let t = 0;
+  for (const [t0, t1] of cuts) {
+    if (t0 > t) segs.push({ a: lerp(wall.a, wall.b, t), b: lerp(wall.a, wall.b, t0) });
+    t = Math.max(t, t1);
+  }
+  if (t < 1) segs.push({ a: lerp(wall.a, wall.b, t), b: wall.b });
+  return segs;
+}
+
+/** Quadratic Bézier a→b bent toward `control`, sampled into a polyline. */
+export function flattenEdge(a: Pt, b: Pt, control: Pt | null | undefined, steps = 12): Pt[] {
+  if (!control) return [a, b];
+  const out: Pt[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const u = 1 - t;
+    out.push({
+      x: u * u * a.x + 2 * u * t * control.x + t * t * b.x,
+      y: u * u * a.y + 2 * u * t * control.y + t * t * b.y,
+    });
+  }
+  out[0] = a;
+  out[steps] = b;
+  return out;
+}
+
+export const curveMidpoint = (a: Pt, b: Pt, c: Pt): Pt => ({
+  x: 0.25 * a.x + 0.5 * c.x + 0.25 * b.x,
+  y: 0.25 * a.y + 0.5 * c.y + 0.25 * b.y,
+});
+
+export const controlFromMidpoint = (a: Pt, b: Pt, m: Pt): Pt => ({
+  x: 2 * m.x - (a.x + b.x) / 2,
+  y: 2 * m.y - (a.y + b.y) / 2,
+});
+
+/** `c` carried by the similarity transform that takes chord a→b onto a2→b2; undefined if a2→b2 is degenerate. */
+export function remapControl(c: Pt, a: Pt, b: Pt, a2: Pt, b2: Pt): Pt | undefined {
+  if (a.x === a2.x && a.y === a2.y && b.x === b2.x && b.y === b2.y) return c;
+  const d2 = sub(b2, a2);
+  if (Math.hypot(d2.x, d2.y) <= 1e-9) return undefined;
+  const d = sub(b, a);
+  const l2 = d.x * d.x + d.y * d.y;
+  if (l2 <= 1e-18) return undefined;
+  const v = sub(c, a);
+  const u = (v.x * d.x + v.y * d.y) / l2;
+  const w = (d.x * v.y - d.y * v.x) / l2;
+  return { x: a2.x + u * d2.x - w * d2.y, y: a2.y + u * d2.y + w * d2.x };
+}
+
+export function polylineLength(pts: Pt[]): number {
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) len += dist(pts[i - 1], pts[i]);
+  return len;
+}
+
+export function wallPolyline(wall: Wall): Pt[] {
+  return flattenEdge(wall.a, wall.b, wall.curve);
+}
+
+/** Room outline with curved edges sampled; returns `room.points` itself when no edge is curved. */
+export function roomPolyline(room: Room): Pt[] {
+  if (!room.curves?.some((c) => c)) return room.points;
+  const n = room.points.length;
+  const out: Pt[] = [];
+  for (let i = 0; i < n; i++) {
+    const seg = flattenEdge(room.points[i], room.points[(i + 1) % n], room.curves[i]);
+    for (let k = 0; k < seg.length - 1; k++) out.push(seg[k]);
+  }
+  return out;
+}
+
+export interface DoorSymbol {
+  /** the opening's two ends on the wall, in a→b order */
+  jambs: [Pt, Pt];
+  /** absent for a plain opening (swing "none") */
+  swing: {
+    hinge: Pt;
+    /** free end of the open leaf, perpendicular to the wall */
+    leafEnd: Pt;
+    /** the jamb the leaf closes against */
+    arcStart: Pt;
+    radius: number;
+    /** SVG arc sweep flag that keeps the quarter circle centered on the hinge */
+    sweep: 0 | 1;
+  } | null;
+}
+
+/** Plan-view door symbol: the leaf drawn open at 90° from the hinge jamb, always
+ * swinging into the wall's left side (a→b), plus the arc its free end travels. */
+export function doorSymbol(wall: Wall, o: Opening): DoorSymbol | null {
+  const length = dist(wall.a, wall.b);
+  if (length <= EPS) return null;
+  const halfT = o.width / 2 / length;
+  const p0 = lerp(wall.a, wall.b, Math.max(0, o.offset - halfT));
+  const p1 = lerp(wall.a, wall.b, Math.min(1, o.offset + halfT));
+  if (o.swing === "none") return { jambs: [p0, p1], swing: null };
+  const dir = { x: (wall.b.x - wall.a.x) / length, y: (wall.b.y - wall.a.y) / length };
+  const normal = { x: -dir.y, y: dir.x };
+  const hinge = o.swing === "right" ? p0 : p1;
+  const arcStart = o.swing === "right" ? p1 : p0;
+  const radius = dist(p0, p1);
+  const leafEnd = add(hinge, scale(normal, radius));
+  const sweep = cross(hinge, arcStart, leafEnd) > 0 ? 1 : 0;
+  return { jambs: [p0, p1], swing: { hinge, leafEnd, arcStart, radius, sweep } };
+}
+
+/** Where a room's name/area label sits: the stored labelPos if it's inside the
+ * room, else near the top-left corner, else the centroid as a last resort. */
+export function roomLabelAnchor(room: Room, scale: number, offset: Pt = { x: 0, y: 0 }): Pt {
+  const pts = roomPolyline(room).map((pt) => add(pt, offset));
+  if (room.labelPos) {
+    const lp = add(room.labelPos, offset);
+    if (pointInPolygon(lp, pts)) return lp;
+    return polygonCentroid(pts);
+  }
+  const box = bboxOf(pts)!;
+  // top-left corner keeps labels clear of devices, which tend to sit mid-room
+  const near = { x: box.minX + 10 / scale, y: box.minY + 18 / scale };
+  if (pointInPolygon(near, pts)) return near;
+  return polygonCentroid(pts);
 }
 
 export function bboxOf(points: Pt[]): BBox | null {

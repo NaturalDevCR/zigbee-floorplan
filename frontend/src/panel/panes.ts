@@ -1,20 +1,37 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { DEVICE_DRAG_TYPE } from "../canvas/zfp-canvas";
 import { DEVICE_PREFIX } from "../canvas/tools";
-import { dist, polygonArea } from "../geometry";
+import { polygonArea, polylineLength, roomPolyline, wallPolyline } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
 import { MATERIALS, SLAB_MATERIALS, WALL_MATERIALS, materialDb } from "../materials";
 import { BANDS } from "../rf/colormap";
 import type { RfResult } from "../rf/engine";
 import { txDefault } from "../rf/model";
-import { BUILDING_COLORS, floorsOf } from "../project/ops";
+import { BUILDING_COLORS, floorsOf, MIN_OPENING_WIDTH } from "../project/ops";
 import { getTopology } from "../topology";
-import type { Building, Floor, MaterialId, NetworkState, Placement, Project, RfSettings, Room, Wall, ZDevice } from "../types";
+import { ITEM_CATALOG } from "../items";
+import type {
+  Building,
+  Floor,
+  Item,
+  MaterialId,
+  NetworkState,
+  Opening,
+  Placement,
+  Project,
+  RfSettings,
+  Roof,
+  RoofShape,
+  Room,
+  Wall,
+  ZDevice,
+} from "../types";
 import { deviceHealth, HEALTH_COLOR, isWeakRssi, LQI_WEAK, lqiColor, TYPE_COLOR, TYPE_ICON } from "../ui/device-style";
 import {
   icon,
   mdiCloudUploadOutline,
   mdiDeleteOutline,
+  mdiCrop,
   mdiImageOutline,
   mdiLightbulbOnOutline,
   mdiMagnify,
@@ -45,9 +62,15 @@ export interface PaneContext {
   /** apply an edit (one undo step) */
   edit(fn: (p: Project) => Project): void;
   editWalls(ids: string[], patch: Partial<Wall>): void;
+  editOpening(wallId: string, openingId: string, patch: Partial<Omit<Opening, "id">>): void;
+  removeOpening(wallId: string, openingId: string): void;
   editRoom(id: string, patch: Partial<Room>): void;
+  editRoof(roomId: string, roof: Roof | undefined): void;
+  removeSkylight(roomId: string, id: string): void;
+  editItem(id: string, patch: Partial<Omit<Item, "id">>): void;
   editPlacement(ieee: string, patch: Partial<Placement>): void;
   editFloor(patch: Partial<Floor>): void;
+  setGhostFloor(floorId: string | undefined): void;
   editSettings(patch: Partial<RfSettings>): void;
   setSearch(v: string): void;
   openDevice(ieee: string): void;
@@ -57,7 +80,7 @@ export interface PaneContext {
   locateSuggestion(index: number): void;
   uploadImage(): void;
   removeImage(): void;
-  setTool(tool: "calibrate" | "image" | "select"): void;
+  setTool(tool: "calibrate" | "image" | "crop" | "select" | "skylight"): void;
   activeTool: string;
   deleteFloor(): void;
   duplicateFloor(): void;
@@ -72,18 +95,22 @@ function numberField(
   onChange: (v: number) => void,
   opts: { min?: number; max?: number; step?: number; disabled?: boolean; placeholder?: string } = {},
 ): TemplateResult {
+  const shown = Number.isFinite(value) ? String(value) : "";
   return html`<label class="field"
     ><span>${label}</span>
     <input
       type="number"
-      .value=${Number.isFinite(value) ? String(value) : ""}
+      .value=${shown}
       placeholder=${opts.placeholder ?? nothing}
       min=${opts.min ?? nothing}
       max=${opts.max ?? nothing}
       step=${opts.step ?? "any"}
       ?disabled=${opts.disabled}
       @change=${(e: Event) => {
-        const v = parseFloat((e.target as HTMLInputElement).value);
+        const input = e.target as HTMLInputElement;
+        const v = parseFloat(input.value);
+        // show the model value again; the re-render replaces it if the edit was accepted
+        input.value = shown;
         if (Number.isFinite(v)) onChange(opts.min !== undefined ? Math.max(opts.min, v) : v);
       }}
   /></label>`;
@@ -128,7 +155,7 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
     const mats = new Set(walls.map((w) => w.material));
     const thick = new Set(walls.map((w) => w.thickness));
     const mat = mats.size === 1 ? walls[0].material : "";
-    const total = walls.reduce((s, w) => s + dist(w.a, w.b), 0);
+    const total = walls.reduce((s, w) => s + polylineLength(wallPolyline(w)), 0);
     parts.push(html`<section>
       <div class="section-title">${walls.length === 1 ? t("inspector.wall") : t("inspector.walls", { n: walls.length })}</div>
       <label class="field"
@@ -149,6 +176,32 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
       </div>
     </section>`);
   }
+  if (walls.length === 1 && (walls[0].openings?.length ?? 0) > 0) {
+    const wall = walls[0];
+    parts.push(html`<section>
+      <div class="section-title">${t("inspector.openings")}</div>
+      ${wall.openings!.map((o) => html`<div class="opening">
+        <label class="field"><span>${t("inspector.material")}</span>
+          ${materialSelect(t, project.settings, o.material, WALL_MATERIALS, (m) => ctx.editOpening(wall.id, o.id, { material: m }), !ctx.canEdit)}
+        </label>
+        <div class="row">
+          ${numberField(t("inspector.width"), o.width, (v) => ctx.editOpening(wall.id, o.id, { width: v }), { min: MIN_OPENING_WIDTH, step: 0.1, disabled: !ctx.canEdit })}
+          <label class="field"><span>${t("inspector.swing")}</span>
+            <select ?disabled=${!ctx.canEdit} @change=${(e: Event) =>
+              ctx.editOpening(wall.id, o.id, { swing: (e.target as HTMLSelectElement).value as Opening["swing"] })}>
+              <option value="right" ?selected=${o.swing === "right"}>${t("inspector.swing_right")}</option>
+              <option value="left" ?selected=${o.swing === "left"}>${t("inspector.swing_left")}</option>
+              <option value="none" ?selected=${o.swing === "none"}>${t("inspector.swing_none")}</option>
+            </select>
+          </label>
+        </div>
+        ${ctx.canEdit
+          ? html`<button class="btn small danger" @click=${() => ctx.removeOpening(wall.id, o.id)}>
+              ${icon(mdiDeleteOutline, 16)} ${t("action.remove")}</button>`
+          : nothing}
+      </div>`)}
+    </section>`);
+  }
   for (const room of rooms) {
     parts.push(html`<section>
       <div class="section-title">${t("inspector.room")}</div>
@@ -160,7 +213,22 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
           ?disabled=${!ctx.canEdit}
           @change=${(e: Event) => ctx.editRoom(room.id, { name: (e.target as HTMLInputElement).value })}
       /></label>
-      <div class="kv"><span>${t("inspector.area")}</span><b>${fmt(polygonArea(room.points), 1)} m²</b></div>
+      <div class="kv"><span>${t("inspector.area")}</span><b>${fmt(polygonArea(roomPolyline(room)), 1)} m²</b></div>
+      ${renderRoof(ctx, floor, room)}
+    </section>`);
+  }
+  const items = (floor.items ?? []).filter((it) => selection.includes(it.id));
+  for (const it of items) {
+    parts.push(html`<section>
+      <div class="section-title">${icon(ITEM_CATALOG[it.type].icon, 16)} ${t(`item.${it.type}` as I18nKey)}</div>
+      <label class="field"><span>${t("inspector.item_name")}</span>
+        <input type="text" .value=${it.name} ?disabled=${!ctx.canEdit}
+          @change=${(e: Event) => ctx.editItem(it.id, { name: (e.target as HTMLInputElement).value })} /></label>
+      <div class="row">
+        ${numberField(t("inspector.width"), it.width, (v) => ctx.editItem(it.id, { width: Math.max(0.1, v) }), { min: 0.1, step: 0.05, disabled: !ctx.canEdit })}
+        ${numberField(t("inspector.depth"), it.depth, (v) => ctx.editItem(it.id, { depth: Math.max(0.1, v) }), { min: 0.1, step: 0.05, disabled: !ctx.canEdit })}
+      </div>
+      ${numberField(t("inspector.rotation"), Math.round(it.rotation * 10) / 10, (v) => ctx.editItem(it.id, { rotation: ((v % 360) + 360) % 360 }), { step: 15, disabled: !ctx.canEdit })}
     </section>`);
   }
   if (deviceIds.length) {
@@ -168,6 +236,40 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
       ${deviceIds.map((ieee) => deviceRow(ctx, ieee, ctx.network?.devices.find((d) => d.ieee === ieee)))}</section>`);
   }
   return html`${parts}`;
+}
+
+function renderRoof(ctx: PaneContext, floor: Floor, room: Room): TemplateResult {
+  const { t } = ctx;
+  const roof = room.roof;
+  const sloped = !!roof && roof.shape !== "flat";
+  return html`<div class="section-title">${t("roof.title")}</div>
+    <label class="field"><span>${t("roof.shape")}</span>
+      <select ?disabled=${!ctx.canEdit} @change=${(e: Event) => {
+        const v = (e.target as HTMLSelectElement).value;
+        if (v === "none") return ctx.editRoof(room.id, undefined);
+        const prev = roof ?? { lowHeight: floor.height, highHeight: floor.height + 1.5, ridgeAngleDeg: 0 };
+        ctx.editRoof(room.id, { ...prev, shape: v as RoofShape });
+      }}>
+        ${(["none", "flat", "shed", "gable"] as const).map((s) => html`<option value=${s}
+          ?selected=${(roof?.shape ?? "none") === s}>${t(`roof.shape_${s}` as I18nKey)}</option>`)}
+      </select></label>
+    ${roof
+      ? html`<div class="row">
+            ${numberField(t("roof.low"), roof.lowHeight, (v) => ctx.editRoof(room.id, { ...roof, lowHeight: Math.max(0.5, v) }), { min: 0.5, step: 0.1, disabled: !ctx.canEdit })}
+            ${numberField(t("roof.high"), roof.highHeight, (v) => ctx.editRoof(room.id, { ...roof, highHeight: v }), { min: roof.lowHeight, step: 0.1, disabled: !ctx.canEdit || !sloped })}
+          </div>
+          ${numberField(t("roof.angle"), Math.round(roof.ridgeAngleDeg * 10) / 10, (v) => ctx.editRoof(room.id, { ...roof, ridgeAngleDeg: ((v % 360) + 360) % 360 }), { step: 15, disabled: !ctx.canEdit || !sloped })}
+          <div class="kv"><span>${t("roof.skylights")}</span><b>${roof.openings?.length ?? 0}</b></div>
+          ${(roof.openings ?? []).map((o, i) => html`<div class="kv"><span>${t("roof.skylight")} ${i + 1}</span>
+            ${ctx.canEdit
+              ? html`<button class="btn small danger" title=${t("action.remove")} aria-label=${t("action.remove")}
+                  @click=${() => ctx.removeSkylight(room.id, o.id)}>${icon(mdiDeleteOutline, 16)}</button>`
+              : nothing}</div>`)}
+          ${ctx.canEdit
+            ? html`<button class="btn small ${ctx.activeTool === "skylight" ? "primary" : ""}"
+                @click=${() => ctx.setTool(ctx.activeTool === "skylight" ? "select" : "skylight")}>${t("roof.add_skylight")}</button>`
+            : nothing}`
+      : nothing}`;
 }
 
 function renderDeviceInspector(ctx: PaneContext, ieee: string): TemplateResult {
@@ -456,12 +558,32 @@ export function renderFloorPane(ctx: PaneContext): TemplateResult {
                   <button class="btn small ${ctx.activeTool === "image" ? "primary" : ""}"
                     @click=${() => ctx.setTool(ctx.activeTool === "image" ? "select" : "image")}>
                     ${icon(mdiImageOutline, 16)} ${t("layers.background")} ↔</button>
+                  <button class="btn small ${ctx.activeTool === "crop" ? "primary" : ""}"
+                    @click=${() => ctx.setTool(ctx.activeTool === "crop" ? "select" : "crop")}>
+                    ${icon(mdiCrop, 16)} ${t("action.crop_image")}</button>
                   <button class="btn small" @click=${ctx.uploadImage}>${t("action.replace_image")}</button>
                   <button class="btn small danger" @click=${ctx.removeImage}>${t("action.remove")}</button>
                 </div>`
               : nothing}`
         : html`<p class="hint">${t("floor.no_background")}</p>
             ${ctx.canEdit ? html`<button class="btn" @click=${ctx.uploadImage}>${icon(mdiCloudUploadOutline, 18)} ${t("action.upload_image")}</button>` : nothing}`}
+    </section>
+
+    <section>
+      <div class="section-title">${t("floor.ghost")}</div>
+      <label class="field"><span>${t("floor.ghost_hint")}</span>
+        <select ?disabled=${disabled}
+          @change=${(e: Event) => ctx.setGhostFloor((e.target as HTMLSelectElement).value || undefined)}>
+          <option value="" ?selected=${!floor.ghostFloorId}>${t("floor.ghost_none")}</option>
+          ${project.buildings.map((b) => {
+            const choices = project.floors.filter((f) => f.id !== floor.id && f.buildingId === b.id);
+            if (!choices.length) return nothing;
+            return html`<optgroup label=${b.name}>
+              ${choices.map((f) => html`<option value=${f.id} ?selected=${floor.ghostFloorId === f.id}>${f.name} (${f.level})</option>`)}
+            </optgroup>`;
+          })}
+        </select>
+      </label>
     </section>
 
     ${ctx.canEdit
