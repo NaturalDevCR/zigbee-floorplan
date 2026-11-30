@@ -15,8 +15,6 @@ import type { Pt, Room, Wall } from "./types";
 export const MIN_FACE_AREA = 0.25;
 /** Points closer than this (m) become one graph node. */
 const MERGE = 1e-4;
-/** A room "already represents" a face when their areas differ by at most this fraction. */
-const ROOM_MATCH = 0.05;
 
 interface Seg {
   a: Pt;
@@ -262,18 +260,45 @@ export function interiorPoint(poly: Pt[]): Pt {
   return best ?? polygonCentroid(poly);
 }
 
-/** Faces no room already covers (a room containing the face's interior point with an area within 5%). */
+const onBoundary = (pt: Pt, poly: Pt[]): boolean => {
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    if (dist(pt, projectOnSegment(pt, poly[j], poly[i])) <= MERGE) return true;
+  }
+  return false;
+};
+
+const overlapMemo = new WeakMap<Pt[][], WeakMap<Room[], Pt[][]>>();
+
+/**
+ * Faces no room overlaps: a face is dropped when its interior point lies in a
+ * room, a room's interior point lies in the face, or a room vertex lies
+ * strictly inside the face. A room that only shares a wall with the face
+ * doesn't count. Memoized on the faces and rooms array identities.
+ */
 export function facesWithoutRoom(faces: Pt[][], rooms: Room[]): Pt[][] {
   if (!rooms.length) return faces;
+  let byRooms = overlapMemo.get(faces);
+  if (!byRooms) {
+    byRooms = new WeakMap();
+    overlapMemo.set(faces, byRooms);
+  }
+  let out = byRooms.get(rooms);
+  if (out) return out;
   const polys = rooms.map((r) => {
     const poly = roomPolyline(r);
-    return { poly, area: polygonArea(poly) };
+    return { poly, inner: interiorPoint(poly) };
   });
-  return faces.filter((face) => {
-    const area = polygonArea(face);
+  out = faces.filter((face) => {
     const inner = interiorPoint(face);
-    return !polys.some((r) => Math.abs(r.area - area) <= ROOM_MATCH * area && pointInPolygon(inner, r.poly));
+    return !polys.some(
+      (r) =>
+        pointInPolygon(inner, r.poly) ||
+        pointInPolygon(r.inner, face) ||
+        r.poly.some((v) => pointInPolygon(v, face) && !onBoundary(v, face)),
+    );
   });
+  byRooms.set(rooms, out);
+  return out;
 }
 
 /** The smallest face containing `pt`, or null. */

@@ -117,9 +117,36 @@ describe("facesWithoutRoom", () => {
     expect(pointInPolygon(p(6, 1.5), kept[0])).toBe(true);
   });
 
-  it("keeps a face when the containing room is much larger", () => {
+  it("drops faces a larger room contains", () => {
     const both = room([p(0, 0), p(8, 0), p(8, 3), p(0, 3)]);
-    expect(areas(facesWithoutRoom(faces, [both]))).toEqual([12, 12]);
+    expect(facesWithoutRoom(faces, [both])).toEqual([]);
+  });
+
+  it("drops a face with a smaller room inside it", () => {
+    const small = room([p(1, 1), p(2, 1), p(2, 2), p(1, 2)]);
+    expect(areas(facesWithoutRoom(faces, [small]))).toEqual([12]);
+    expect(pointInPolygon(p(6, 1.5), facesWithoutRoom(faces, [small])[0])).toBe(true);
+  });
+
+  it("drops a face a room straddles without containing its interior point", () => {
+    const edge = room([p(3.5, 0.5), p(4.5, 0.5), p(4.5, 1), p(3.5, 1)]);
+    expect(facesWithoutRoom(faces, [edge])).toEqual([]);
+  });
+
+  it("keeps a face next to a room that only shares a wall", () => {
+    const left = room([p(0, 0), p(4, 0), p(4, 3), p(0, 3)]);
+    const kept = facesWithoutRoom(faces, [left]);
+    expect(areas(kept)).toEqual([12]);
+    expect(pointInPolygon(p(6, 1.5), kept[0])).toBe(true);
+  });
+
+  it("memoizes on the faces and rooms arrays", () => {
+    const rooms = [room([p(0, 0), p(4, 0), p(4, 3), p(0, 3)])];
+    const first = facesWithoutRoom(faces, rooms);
+    expect(facesWithoutRoom(faces, rooms)).toBe(first);
+    const again = facesWithoutRoom(faces, [...rooms]);
+    expect(again).not.toBe(first);
+    expect(areas(again)).toEqual(areas(first));
   });
 
   it("keeps a face when a same-size room is elsewhere", () => {
