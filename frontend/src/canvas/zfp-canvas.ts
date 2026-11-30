@@ -20,6 +20,7 @@ import { MATERIALS } from "../materials";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
 import { buildingExtent, floorsOf, moveRoomLabel, updateBuilding } from "../project/ops";
+import { roofLines } from "../roof";
 import type { Building, Floor, ItemType, MaterialId, NetworkState, Opening, Project, Pt, Room, Wall, ZDevice, ZLink } from "../types";
 import {
   deviceHealth,
@@ -68,9 +69,18 @@ export interface Layers {
   background: boolean;
   suggestions: boolean;
   ghost: boolean;
+  roof: boolean;
 }
 
-export const DEFAULT_LAYERS: Layers = { heatmap: true, links: true, labels: true, background: true, suggestions: true, ghost: true };
+export const DEFAULT_LAYERS: Layers = {
+  heatmap: true,
+  links: true,
+  labels: true,
+  background: true,
+  suggestions: true,
+  ghost: true,
+  roof: true,
+};
 
 export const DEVICE_DRAG_TYPE = "application/x-zigbee-floorplan-device";
 
@@ -990,6 +1000,12 @@ export class ZfpCanvas extends LitElement {
           ${f || this.site
             ? svg`
               <g transform="matrix(${vp.scale} 0 0 ${vp.scale} ${vp.tx} ${vp.ty})">
+                <defs>
+                  <marker id="zfp-roof-arrowhead" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6"
+                    orient="auto-start-reverse">
+                    <path d="M0 0L10 5L0 10Z" class="roof-arrowhead"></path>
+                  </marker>
+                </defs>
                 ${repeat(
                   layers,
                   (l) => l.floor.id,
@@ -997,6 +1013,7 @@ export class ZfpCanvas extends LitElement {
                     ${this.renderBackground(l.floor)}
                     ${this.renderGhostFloor()}
                     ${this.renderRooms(l.floor)}
+                    ${this.renderRoofs(l.floor)}
                     ${this.renderWalls(l.floor)}
                     ${this.renderItems(l.floor)}
                   </g>`,
@@ -1065,6 +1082,38 @@ export class ZfpCanvas extends LitElement {
           <path d=${ITEM_CATALOG[it.type].icon} fill="currentColor"></path></svg>
         ${showText && it.name ? svg`<text class="item-name" y=${it.depth / 2 + 12 / this._vp.scale}
           font-size=${11 / this._vp.scale} text-anchor="middle">${it.name}</text>` : nothing}
+      </g>`;
+    });
+  }
+
+  private renderRoofs(f: Floor) {
+    if (!this.layers.roof) return nothing;
+    const px = 1 / this._vp.scale;
+    const showText = this._vp.scale >= 14;
+    return repeat(f.rooms.filter((r) => r.roof), (r) => r.id, (r) => {
+      const roof = r.roof!;
+      const skylights = (roof.openings ?? []).map((o) => svg`<polygon class="skylight"
+        points=${o.points.map((pt) => `${pt.x},${pt.y}`).join(" ")}></polygon>`);
+      if (roof.shape === "flat") return svg`<g class="roof">${skylights}</g>`;
+      const clip = `zfp-roof-clip-${f.id}-${r.id}`;
+      const lines = roofLines(roomPolyline(r), roof);
+      const seg = ([a, b]: [Pt, Pt], cls: string) => svg`<line class=${cls} x1=${a.x} y1=${a.y} x2=${b.x} y2=${b.y}
+        stroke-width=${1.5 * px} stroke-dasharray=${`${6 * px} ${4 * px}`}></line>`;
+      return svg`<g class="roof">
+        <defs><clipPath id=${clip}><path d=${roomPath(r)}></path></clipPath></defs>
+        <g clip-path=${`url(#${clip})`}>
+          ${seg(lines.ridge, "roof-ridge")}
+          ${lines.eaves.map((e) => seg(e, "roof-eave"))}
+          <line class="roof-arrow" x1=${lines.low.x} y1=${lines.low.y} x2=${lines.high.x} y2=${lines.high.y}
+            stroke-width=${1.25 * px} marker-end="url(#zfp-roof-arrowhead)"></line>
+        </g>
+        ${skylights}
+        ${showText
+          ? svg`<text class="roof-h" x=${lines.low.x} y=${lines.low.y} font-size=${10 * px} dy=${-4 * px}
+              text-anchor="middle">${roof.lowHeight.toFixed(2)} m</text>
+            <text class="roof-h" x=${lines.high.x} y=${lines.high.y} font-size=${10 * px} dy=${-4 * px}
+              text-anchor="middle">${roof.highHeight.toFixed(2)} m</text>`
+          : nothing}
       </g>`;
     });
   }
@@ -1544,6 +1593,33 @@ export class ZfpCanvas extends LitElement {
       }
       .ghost-wall {
         stroke-width: 2px;
+      }
+      .roof {
+        pointer-events: none;
+      }
+      .roof-ridge {
+        stroke: var(--zfp-warning);
+      }
+      .roof-eave {
+        stroke: var(--zfp-warning);
+        stroke-opacity: 0.5;
+      }
+      .roof-arrow {
+        stroke: var(--zfp-warning);
+        stroke-opacity: 0.8;
+      }
+      .roof-arrowhead {
+        fill: var(--zfp-warning);
+      }
+      .roof-h {
+        fill: var(--zfp-warning);
+        font-weight: 600;
+      }
+      .skylight {
+        fill: color-mix(in srgb, #7cc4e4 35%, transparent);
+        stroke: #4f8fb3;
+        vector-effect: non-scaling-stroke;
+        stroke-width: 1.25;
       }
       .wall {
         stroke-linecap: square;

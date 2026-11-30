@@ -1022,6 +1022,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       ${toggle("suggestions", "layers.suggestions")}
       ${toggle("background", "layers.background")}
       ${toggle("ghost", "layers.ghost_floor")}
+      ${toggle("roof", "layers.roof")}
       <div class="segmented full">
         <button class=${this._linkMode === "tree" ? "active" : ""} @click=${() => {
           this._linkMode = "tree";
