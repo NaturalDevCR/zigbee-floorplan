@@ -649,10 +649,17 @@ export class ZfpCanvas extends LitElement {
       const i = room.points.findIndex((p) => dist(toScreen(this._vp, p), s) <= handleTol);
       if (i >= 0) return { kind: "vertex", ref: { kind: "room", id: room.id, index: i }, pt: room.points[i] };
     }
-    for (const ref of this.selectedCurveRefs(f)) {
-      const e = curveEdge(f, ref);
-      if (e && dist(toScreen(this._vp, curveHandlePos(e)), s) <= handleTol) return { kind: "curve", ref };
-    }
+    // room-edge ◆ handles come after door handles so a door under a selected room's edge stays draggable
+    const curveRefs = this.selectedCurveRefs(f);
+    const curveHit = (refs: CurveRef[]): Hit | null => {
+      for (const ref of refs) {
+        const e = curveEdge(f, ref);
+        if (e && dist(toScreen(this._vp, curveHandlePos(e)), s) <= handleTol) return { kind: "curve", ref };
+      }
+      return null;
+    };
+    const wallCurve = curveHit(curveRefs.filter((r) => r.kind === "wall"));
+    if (wallCurve) return wallCurve;
     for (const room of this.ridgeRooms(f)) {
       const h = ridgeHandle(room, this._vp.scale);
       if (h && dist(toScreen(this._vp, h), s) <= handleTol) return { kind: "ridge", roomId: room.id };
@@ -669,6 +676,8 @@ export class ZfpCanvas extends LitElement {
         }
       }
     }
+    const roomCurve = curveHit(curveRefs.filter((r) => r.kind === "room"));
+    if (roomCurve) return roomCurve;
     if (this._vp.scale >= 14 && this.layers.labels) {
       const byArea = f.rooms
         .map((r) => ({ r, area: polygonArea(roomPolyline(r)) }))
