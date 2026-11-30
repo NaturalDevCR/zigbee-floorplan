@@ -147,11 +147,28 @@ export function updateFloor(p: Project, floorId: string, patch: Partial<Omit<Flo
   return { ...next, floors: sortFloors(next.floors) };
 }
 
+export function setGhostFloor(p: Project, floorId: string, ghostFloorId: string | undefined): Project {
+  return mapFloor(p, floorId, (f) => {
+    if (ghostFloorId === undefined) {
+      const { ghostFloorId: _drop, ...rest } = f;
+      return rest;
+    }
+    return { ...f, ghostFloorId };
+  });
+}
+
 export function removeFloor(p: Project, floorId: string): Project {
   const placements = Object.fromEntries(
     Object.entries(p.placements).filter(([, pl]) => pl.floorId !== floorId),
   );
-  return { ...p, floors: p.floors.filter((f) => f.id !== floorId), placements };
+  const floors = p.floors
+    .filter((f) => f.id !== floorId)
+    .map((f) => {
+      if (f.ghostFloorId !== floorId) return f;
+      const { ghostFloorId: _drop, ...rest } = f;
+      return rest;
+    });
+  return { ...p, floors, placements };
 }
 
 export function duplicateFloor(p: Project, floorId: string): { project: Project; floorId: string } {
@@ -427,6 +444,7 @@ function normFloor(raw: unknown, index: number): Floor | null {
   };
   const bg = normBackground(f.background);
   if (bg) floor.background = bg;
+  if (typeof f.ghostFloorId === "string" && f.ghostFloorId) floor.ghostFloorId = f.ghostFloorId;
   return floor;
 }
 
@@ -455,6 +473,10 @@ export function normalizeProject(raw: unknown, opts: { defaultBuildingName?: str
   const floors = sortFloors(
     (Array.isArray(r.floors) ? r.floors : []).map(normFloor).filter((f): f is Floor => !!f),
   );
+  const liveFloorIds = new Set(floors.map((fl) => fl.id));
+  for (const fl of floors) {
+    if (fl.ghostFloorId && (fl.ghostFloorId === fl.id || !liveFloorIds.has(fl.ghostFloorId))) delete fl.ghostFloorId;
+  }
   const known = new Set(buildings.map((b) => b.id));
   const orphans = floors.filter((f) => !known.has(f.buildingId));
   if (orphans.length) {

@@ -70,6 +70,8 @@ export interface Floor {
   walls: Wall[];
   rooms: Room[];
   background?: FloorBackground;
+  /** another floor's id, shown as a dim alignment reference; never rendered interactively */
+  ghostFloorId?: string;
 }
 
 export interface Placement {

@@ -21,6 +21,7 @@ import {
   removeItems,
   setBackground,
   setBackgroundCrop,
+  setGhostFloor,
   unplaceDevice,
   updateFloor,
   updateWalls,
@@ -433,5 +434,49 @@ describe("background crop", () => {
       expect(bg.y).toBeCloseTo(3);
       expect(origin(cleared)).toEqual(origin(project));
     });
+  });
+});
+
+describe("ghost floor overlay", () => {
+  it("sets and clears ghostFloorId", () => {
+    const { project, floorId, buildingId } = withFloor();
+    const second = addFloor(project, "First", buildingId);
+    const withGhost = setGhostFloor(second.project, floorId, second.floorId);
+    expect(withGhost.floors.find((f) => f.id === floorId)?.ghostFloorId).toBe(second.floorId);
+    const cleared = setGhostFloor(withGhost, floorId, undefined);
+    expect(cleared.floors.find((f) => f.id === floorId)?.ghostFloorId).toBeUndefined();
+  });
+
+  it("round-trips ghostFloorId through normalizeProject", () => {
+    const { project, floorId, buildingId } = withFloor();
+    const second = addFloor(project, "First", buildingId);
+    const withGhost = setGhostFloor(second.project, floorId, second.floorId);
+    const normalized = normalizeProject(JSON.parse(JSON.stringify(withGhost)));
+    expect(normalized.floors.find((f) => f.id === floorId)?.ghostFloorId).toBe(second.floorId);
+  });
+
+  it("normalizeProject drops a ghostFloorId pointing at a floor that no longer exists", () => {
+    const { project, floorId, buildingId } = withFloor();
+    const second = addFloor(project, "First", buildingId);
+    const withGhost = setGhostFloor(second.project, floorId, second.floorId);
+    const raw = JSON.parse(JSON.stringify(withGhost));
+    raw.floors = raw.floors.filter((f: { id: string }) => f.id !== second.floorId);
+    const normalized = normalizeProject(raw);
+    expect(normalized.floors.find((f) => f.id === floorId)?.ghostFloorId).toBeUndefined();
+  });
+
+  it("normalizeProject drops a floor pointing at itself", () => {
+    const { project, floorId } = withFloor();
+    const raw = JSON.parse(JSON.stringify(project));
+    raw.floors[0].ghostFloorId = floorId;
+    expect(normalizeProject(raw).floors[0].ghostFloorId).toBeUndefined();
+  });
+
+  it("removeFloor clears ghostFloorId on floors that referenced the removed floor", () => {
+    const { project, floorId, buildingId } = withFloor();
+    const second = addFloor(project, "First", buildingId);
+    const withGhost = setGhostFloor(second.project, floorId, second.floorId);
+    const removed = removeFloor(withGhost, second.floorId);
+    expect(removed.floors.find((f) => f.id === floorId)?.ghostFloorId).toBeUndefined();
   });
 });
