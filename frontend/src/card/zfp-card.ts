@@ -12,7 +12,7 @@ import type { RfResult } from "../rf/engine";
 import "../ui/device-detail";
 import { icon, mdiFitToScreenOutline, mdiFloorPlan } from "../ui/icons";
 import { controls, tokens } from "../ui/styles";
-import { ALL_CARD_LAYERS, cardLayers, DEFAULT_CARD_LAYERS, type CardLayer, type Layers } from "../layers";
+import { ALL_CARD_LAYERS, CARD_LAYERS_VERSION, cardLayers, DEFAULT_CARD_LAYERS, type CardLayer, type Layers } from "../layers";
 
 export { ALL_CARD_LAYERS, DEFAULT_CARD_LAYERS, type CardLayer } from "../layers";
 
@@ -26,6 +26,8 @@ export interface CardConfig {
   level?: number;
   height?: number;
   layers?: CardLayer[];
+  /** 2 = the layers list is literal; absent = a pre-0.3.0 list that keeps devices on */
+  layers_version?: number;
   show_floor_tabs?: boolean;
   links?: "tree" | "all";
 }
@@ -85,6 +87,9 @@ export class ZigbeeFloorplanCard extends LitElement {
     }
     if (config.layers && (!Array.isArray(config.layers) || config.layers.some((l) => !ALL_CARD_LAYERS.includes(l)))) {
       throw new Error(`layers must be a list of: ${ALL_CARD_LAYERS.join(", ")}`);
+    }
+    if (config.layers_version !== undefined && config.layers_version !== CARD_LAYERS_VERSION) {
+      throw new Error(`layers_version must be ${CARD_LAYERS_VERSION}`);
     }
     if (config.links && config.links !== "tree" && config.links !== "all") throw new Error("links must be tree or all");
     this._config = config;
@@ -207,7 +212,7 @@ export class ZigbeeFloorplanCard extends LitElement {
   }
 
   private layers(): Layers {
-    return cardLayers(this._config?.layers);
+    return cardLayers(this._config?.layers, this._config?.layers_version);
   }
 
   protected render() {

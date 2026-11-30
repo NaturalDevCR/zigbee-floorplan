@@ -60,4 +60,10 @@ describe("card layers", () => {
     expect(cardLayers(["devices"])).toMatchObject({ devices: true, measurements: false });
     expect(effectiveCardLayerList(["labels", "measurements"])).toEqual(["labels", "measurements"]);
   });
+
+  it("takes a version 2 list literally, even without devices", () => {
+    expect(effectiveCardLayerList(["heatmap"], 2)).toEqual(["heatmap"]);
+    expect(cardLayers(["heatmap"], 2).devices).toBe(false);
+    expect(cardLayers([], 2).devices).toBe(false);
+  });
 });

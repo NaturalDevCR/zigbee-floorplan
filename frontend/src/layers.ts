@@ -51,15 +51,19 @@ export const ALL_CARD_LAYERS: CardLayer[] = [
 ];
 export const DEFAULT_CARD_LAYERS: CardLayer[] = ["heatmap", "devices", "links", "labels", "background", "roof"];
 
-/** A card's layer list as it takes effect. Lists written before 0.3.0 name neither "devices"
- * nor "measurements"; devices were always drawn then, so such a list keeps them. */
-export function effectiveCardLayerList(list: readonly CardLayer[] | undefined): CardLayer[] {
+export const CARD_LAYERS_VERSION = 2;
+
+/** A card's layer list as it takes effect. Lists written before 0.3.0 carry no `layers_version`
+ * and name neither "devices" nor "measurements"; devices were always drawn then, so such a
+ * list keeps them. A versioned list is taken literally. */
+export function effectiveCardLayerList(list: readonly CardLayer[] | undefined, version?: number): CardLayer[] {
   const l = list ?? DEFAULT_CARD_LAYERS;
+  if (version !== undefined) return [...l];
   return l.includes("devices") || l.includes("measurements") ? [...l] : [...l, "devices"];
 }
 
-export function cardLayers(list: readonly CardLayer[] | undefined): Layers {
-  const on = new Set(effectiveCardLayerList(list));
+export function cardLayers(list: readonly CardLayer[] | undefined, version?: number): Layers {
+  const on = new Set(effectiveCardLayerList(list, version));
   const out = { ...DEFAULT_LAYERS };
   for (const key of Object.keys(out) as (keyof Layers)[]) out[key] = key !== "ghost" && on.has(key);
   return out;
