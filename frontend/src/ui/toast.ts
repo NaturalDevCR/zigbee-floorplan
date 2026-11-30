@@ -9,6 +9,10 @@ interface Toast {
   kind: "info" | "error";
 }
 
+/**
+ * Stack of short-lived messages. It does not position itself: the host page places the element
+ * (the panel puts it in the overlay's bottom-center cell, above the tool hint).
+ */
 export class ZfpToast extends LitElement {
   static properties = { _items: { state: true } };
   declare _items: Toast[];
@@ -30,7 +34,7 @@ export class ZfpToast extends LitElement {
   }
 
   protected render() {
-    return html`<div class="stack" role="status" aria-live="polite">
+    return html`<div class="stack ${this._items.length ? "has-items" : ""}" role="status" aria-live="polite">
       ${repeat(
         this._items,
         (t) => t.id,
@@ -47,21 +51,26 @@ export class ZfpToast extends LitElement {
     tokens,
     controls,
     css`
+      :host {
+        display: block;
+        /* empty space around the toasts lets clicks through to whatever is below */
+        pointer-events: none;
+      }
       .stack {
-        position: absolute;
-        left: 50%;
-        bottom: 24px;
-        transform: translateX(-50%);
         display: grid;
+        justify-items: center;
         gap: 8px;
-        z-index: 20;
-        width: max-content;
-        max-width: calc(100% - 32px);
+      }
+      /* room above whatever the host stacks below the toasts (the tool hint) */
+      .stack.has-items {
+        margin-bottom: 8px;
       }
       .toast {
         display: flex;
         align-items: center;
         gap: 10px;
+        max-width: 100%;
+        box-sizing: border-box;
         padding: 6px 6px 6px 14px;
         border-radius: 14px;
         background: color-mix(in srgb, var(--zfp-text) 92%, var(--zfp-surface));
@@ -69,6 +78,15 @@ export class ZfpToast extends LitElement {
         font-size: 14px;
         box-shadow: var(--zfp-shadow-lg);
         animation: rise 0.22s var(--zfp-ease);
+        pointer-events: auto;
+      }
+      .toast > .icon,
+      .toast > .icon-btn {
+        flex: none;
+      }
+      .toast span {
+        min-width: 0;
+        overflow-wrap: break-word;
       }
       .toast.error .icon {
         color: #fca5a5;
