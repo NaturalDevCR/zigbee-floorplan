@@ -37,6 +37,7 @@ import {
   updateOpening,
   updateRoom,
   updateWalls,
+  MIN_OPENING_WIDTH,
   rfProject,
   addItem,
   backgroundOrigin,
@@ -579,7 +580,44 @@ describe("door openings", () => {
     const { project, floorId, wallId } = withWall();
     const { project: p1, id } = addOpening(project, floorId, wallId, 0.5);
     const p2 = removeOpening(p1, floorId, wallId, id!);
-    expect(p2.floors[0].walls[0].openings).toEqual([]);
+    expect("openings" in p2.floors[0].walls[0]).toBe(false);
+  });
+
+  it("keeps the other doors when one of several is removed", () => {
+    const { project, floorId, wallId } = withWall();
+    const a = addOpening(project, floorId, wallId, 0.2);
+    const b = addOpening(a.project, floorId, wallId, 0.7);
+    const p2 = removeOpening(b.project, floorId, wallId, a.id!);
+    expect(p2.floors[0].walls[0].openings!.map((o) => o.id)).toEqual([b.id]);
+  });
+
+  it("rejects openings narrower than the minimum width", () => {
+    const { project, floorId, wallId } = withWall();
+    const tooNarrow = addOpening(project, floorId, wallId, 0.5, { width: MIN_OPENING_WIDTH - 0.01 });
+    expect(tooNarrow.id).toBeNull();
+    expect(tooNarrow.project).toBe(project);
+    const { project: p1, id } = addOpening(project, floorId, wallId, 0.5, { width: MIN_OPENING_WIDTH });
+    expect(id).not.toBeNull();
+    expect(updateOpening(p1, floorId, wallId, id!, { width: 0.1 })).toBe(p1);
+    expect(updateOpening(p1, floorId, wallId, id!, { width: 0 })).toBe(p1);
+    expect(updateOpening(p1, floorId, wallId, id!, { width: 0.5 }).floors[0].walls[0].openings![0].width).toBe(0.5);
+  });
+
+  it("normalizeProject drops openings narrower than the minimum and keeps at most 64 per wall", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1 } = addWalls(project, floorId, [{ a: p(0, 0), b: p(200, 0), thickness: 0.15, material: "drywall" }]);
+    const raw = JSON.parse(JSON.stringify(p1));
+    raw.floors[0].walls[0].openings = Array.from({ length: 100 }, (_, i) => ({
+      id: `o${i}`, offset: (i + 0.5) / 100, width: 0.5, material: "wood", swing: "right",
+    }));
+    const n = normalizeProject(raw);
+    expect(n.floors[0].walls[0].openings).toHaveLength(64);
+    expect(n.floors[0].walls[0].openings![63].id).toBe("o63");
+    raw.floors[0].walls[0].openings = [
+      { id: "thin", offset: 0.25, width: 0.1, material: "wood", swing: "right" },
+      { id: "ok", offset: 0.75, width: MIN_OPENING_WIDTH, material: "wood", swing: "right" },
+    ];
+    expect(normalizeProject(raw).floors[0].walls[0].openings!.map((o) => o.id)).toEqual(["ok"]);
   });
 
   it("round-trips openings through normalizeProject", () => {
@@ -914,6 +952,25 @@ describe("roof", () => {
     expect("roof" in p3.floors[0].rooms[0]).toBe(false);
   });
 
+  it("setRoomRoof returns the same project when nothing changes", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "Attic", square);
+    expect(setRoomRoof(p1, floorId, id, undefined)).toBe(p1);
+    const p2 = setRoomRoof(p1, floorId, id, gable);
+    expect(setRoomRoof(p2, floorId, id, { ...gable })).toBe(p2);
+    expect(setRoomRoof(p2, floorId, id, { ...gable, ridgeAngleDeg: 10 })).not.toBe(p2);
+    expect(setRoomRoof(p2, floorId, "nope", gable)).toBe(p2);
+    const { project: p3 } = addRoofOpening(p2, floorId, id, [p(1, 1), p(2, 1), p(2, 2), p(1, 2)]);
+    const roof = p3.floors[0].rooms[0].roof!;
+    expect(setRoomRoof(p3, floorId, id, JSON.parse(JSON.stringify(roof)))).toBe(p3);
+    const moved = { ...roof, openings: [{ ...roof.openings![0], points: [p(1, 1), p(2, 1), p(2, 2), p(1, 3)] }] };
+    expect(setRoomRoof(p3, floorId, id, moved)).not.toBe(p3);
+    expect(setRoomRoof(p3, floorId, id, { ...roof, openings: [] })).not.toBe(p3);
+    const h = new History(p2);
+    h.push(setRoomRoof(h.present, floorId, id, { ...gable }));
+    expect(h.canUndo).toBe(false);
+  });
+
   it("adds and removes skylights only on rooms with a roof", () => {
     const { project, floorId } = withFloor();
     const { project: p1, id } = addRoom(project, floorId, "Attic", square);
@@ -922,7 +979,7 @@ describe("roof", () => {
     const { project: p3, id: sid } = addRoofOpening(p2, floorId, id, [p(1, 1), p(2, 1), p(2, 2), p(1, 2)]);
     expect(p3.floors[0].rooms[0].roof?.openings).toEqual([{ id: sid, points: [p(1, 1), p(2, 1), p(2, 2), p(1, 2)] }]);
     const p4 = removeRoofOpening(p3, floorId, id, sid!);
-    expect(p4.floors[0].rooms[0].roof?.openings).toEqual([]);
+    expect("openings" in p4.floors[0].rooms[0].roof!).toBe(false);
   });
 
   it("moveItems carries skylights with the room", () => {
@@ -1009,7 +1066,7 @@ describe("roof", () => {
     it("moving a vertex inward so the skylight is cut off drops it", () => {
       const { project, floorId, id } = roofed();
       const moved = moveVertex(project, floorId, { kind: "room", id, index: 2 }, p(3, 3));
-      expect(moved.floors[0].rooms[0].roof?.openings).toEqual([]);
+      expect("openings" in moved.floors[0].rooms[0].roof!).toBe(false);
     });
 
     it("a vertex move that keeps it inside keeps it", () => {
@@ -1023,7 +1080,7 @@ describe("roof", () => {
       const outward = setRoomEdgeCurve(project, floorId, id, 1, p(6, 2));
       expect(outward.floors[0].rooms[0].roof?.openings).toEqual([{ id: sid, points: sky }]);
       const inward = setRoomEdgeCurve(project, floorId, id, 1, p(2, 2));
-      expect(inward.floors[0].rooms[0].roof?.openings).toEqual([]);
+      expect("openings" in inward.floors[0].rooms[0].roof!).toBe(false);
     });
 
     it("updateRoom with new points drops it; other patches leave skylights alone", () => {
@@ -1031,14 +1088,14 @@ describe("roof", () => {
       const renamed = updateRoom(project, floorId, id, { name: "Loft" });
       expect(renamed.floors[0].rooms[0].roof?.openings).toEqual([{ id: sid, points: sky }]);
       const shrunk = updateRoom(project, floorId, id, { points: [p(0, 0), p(2, 0), p(2, 2), p(0, 2)] });
-      expect(shrunk.floors[0].rooms[0].roof?.openings).toEqual([]);
+      expect("openings" in shrunk.floors[0].rooms[0].roof!).toBe(false);
     });
 
     it("undo restores the dropped skylight", () => {
       const { project, floorId, id, sid } = roofed();
       const h = new History(project);
       h.push(moveVertex(project, floorId, { kind: "room", id, index: 2 }, p(3, 3)));
-      expect(h.present.floors[0].rooms[0].roof?.openings).toEqual([]);
+      expect(h.present.floors[0].rooms[0].roof?.openings).toBeUndefined();
       expect(h.undo().floors[0].rooms[0].roof?.openings).toEqual([{ id: sid, points: sky }]);
     });
   });
@@ -1055,6 +1112,8 @@ describe("roof", () => {
       raw.floors[0].rooms[0].roof.ridgeAngleDeg = deg;
       expect(normalizeProject(raw).floors[0].rooms[0].roof?.ridgeAngleDeg).toBe(wrapped);
     }
+    raw.floors[0].rooms[0].roof.openings = [{ id: "bad", points: [{ x: "?" }] }];
+    expect("openings" in normalizeProject(raw).floors[0].rooms[0].roof!).toBe(false);
     raw.floors[0].rooms[0].roof.shape = "dome";
     expect(normalizeProject(raw).floors[0].rooms[0].roof).toBeUndefined();
   });

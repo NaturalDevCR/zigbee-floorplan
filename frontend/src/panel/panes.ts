@@ -7,7 +7,7 @@ import { MATERIALS, SLAB_MATERIALS, WALL_MATERIALS, materialDb } from "../materi
 import { BANDS } from "../rf/colormap";
 import type { RfResult } from "../rf/engine";
 import { txDefault } from "../rf/model";
-import { BUILDING_COLORS, floorsOf } from "../project/ops";
+import { BUILDING_COLORS, floorsOf, MIN_OPENING_WIDTH } from "../project/ops";
 import { getTopology } from "../topology";
 import { ITEM_CATALOG } from "../items";
 import type {
@@ -185,7 +185,7 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
           ${materialSelect(t, project.settings, o.material, WALL_MATERIALS, (m) => ctx.editOpening(wall.id, o.id, { material: m }), !ctx.canEdit)}
         </label>
         <div class="row">
-          ${numberField(t("inspector.width"), o.width, (v) => ctx.editOpening(wall.id, o.id, { width: v }), { min: 0.4, step: 0.1, disabled: !ctx.canEdit })}
+          ${numberField(t("inspector.width"), o.width, (v) => ctx.editOpening(wall.id, o.id, { width: v }), { min: MIN_OPENING_WIDTH, step: 0.1, disabled: !ctx.canEdit })}
           <label class="field"><span>${t("inspector.swing")}</span>
             <select ?disabled=${!ctx.canEdit} @change=${(e: Event) =>
               ctx.editOpening(wall.id, o.id, { swing: (e.target as HTMLSelectElement).value as Opening["swing"] })}>

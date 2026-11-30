@@ -76,5 +76,7 @@ export function pruneSkylights(room: Room): Room {
   if (!openings?.length) return room;
   const outline = roomPolyline(room);
   const kept = openings.filter((o) => rectFitsOutline(o.points, outline));
-  return kept.length === openings.length ? room : { ...room, roof: { ...room.roof!, openings: kept } };
+  if (kept.length === openings.length) return room;
+  const { openings: _drop, ...roof } = room.roof!;
+  return { ...room, roof: kept.length ? { ...roof, openings: kept } : roof };
 }

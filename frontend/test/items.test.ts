@@ -54,7 +54,7 @@ describe("item ops", () => {
     const p3 = moveItems(p2, floorId, [id], p(1, 2));
     expect(p3.floors[0].items![0]).toMatchObject({ x: 1, y: 2 });
     const p4 = removeItems(p3, floorId, [id]);
-    expect(p4.floors[0].items).toEqual([]);
+    expect("items" in p4.floors[0]).toBe(false);
   });
 
   it("round-trips items and drops invalid ones in normalizeProject", () => {
@@ -80,6 +80,31 @@ describe("item ops", () => {
     expect(rotation(360)).toBe(0);
     expect(rotation(-720)).toBe(0);
     expect(rotation(45)).toBe(45);
+  });
+
+  it("keeps the remaining items when one of several is removed", () => {
+    const { project, floorId } = withFloor();
+    const a = addItem(project, floorId, "chair", p(0, 0), "A");
+    const b = addItem(a.project, floorId, "chair", p(2, 0), "B");
+    expect(removeItems(b.project, floorId, [a.id]).floors[0].items!.map((it) => it.id)).toEqual([b.id]);
+  });
+
+  it("normalizeProject caps item width and depth at 100 m", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1 } = addItem(project, floorId, "table", p(1, 1), "Table");
+    const raw = JSON.parse(JSON.stringify(p1));
+    raw.floors[0].items[0].width = 1e9;
+    raw.floors[0].items[0].depth = 250;
+    const it0 = normalizeProject(raw).floors[0].items![0];
+    expect(it0.width).toBe(100);
+    expect(it0.depth).toBe(100);
+  });
+
+  it("normalizeProject leaves items absent when the saved list is empty", () => {
+    const { project } = withFloor();
+    const raw = JSON.parse(JSON.stringify(project));
+    raw.floors[0].items = [{ id: "bad", type: "spaceship", x: 0, y: 0 }];
+    expect("items" in normalizeProject(raw).floors[0]).toBe(false);
   });
 
   it("leaves items absent for floors saved before items existed", () => {
