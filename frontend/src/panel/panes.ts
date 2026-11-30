@@ -101,7 +101,7 @@ function numberField(
   label: string,
   value: number,
   onChange: (v: number) => void,
-  opts: { min?: number; max?: number; step?: number; disabled?: boolean; placeholder?: string; onClear?: () => void } = {},
+  opts: { min?: number; max?: number; step?: number; disabled?: boolean; reject?: boolean; placeholder?: string; onClear?: () => void } = {},
 ): TemplateResult {
   const shown = Number.isFinite(value) ? String(value) : "";
   return html`<label class="field"
@@ -121,7 +121,9 @@ function numberField(
         // show the model value again; the re-render replaces it if the edit was accepted
         input.value = shown;
         if (raw === "" && opts.onClear) opts.onClear();
-        else if (Number.isFinite(v)) onChange(opts.min !== undefined ? Math.max(opts.min, v) : v);
+        else if (!Number.isFinite(v)) return;
+        else if (opts.reject && opts.min !== undefined && v < opts.min) return;
+        else onChange(opts.min !== undefined ? Math.max(opts.min, v) : v);
       }}
   /></label>`;
 }
@@ -191,7 +193,7 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
               t("inspector.length_m"),
               Math.round(dist(straight.a, straight.b) * 1000) / 1000,
               (v) => ctx.setWallLength(straight.id, v),
-              { min: MIN_WALL_LENGTH, step: 0.01, disabled: !ctx.canEdit },
+              { min: MIN_WALL_LENGTH, reject: true, step: 0.01, disabled: !ctx.canEdit },
             )
           : html`<label class="field"><span>${t("inspector.length")}</span><input type="text" readonly .value=${`${fmt(total)} m`} /></label>`}
       </div>

@@ -18,7 +18,7 @@ function withWalls(n = 1) {
 
 /** Renders the inspector in Spanish; `edit` applies the op and re-renders, like the panel. */
 function mount(project: Project, floorId: string, selection: string[]) {
-  const state = { project, edits: 0 };
+  const state = { project, edits: 0, lengths: [] as number[] };
   const el = document.createElement("div");
   const edit = (fn: (p: Project) => Project): void => {
     state.project = fn(state.project);
@@ -36,6 +36,7 @@ function mount(project: Project, floorId: string, selection: string[]) {
       canEdit: true,
       edit,
       editWalls: () => {},
+      setWallLength: (_id: string, v: number) => state.lengths.push(v),
       editOpening: (wallId: string, openingId: string, patch: Partial<Omit<Opening, "id">>) =>
         edit((pr) => updateOpening(pr, floorId, wallId, openingId, patch)),
       removeOpening: () => {},
@@ -91,6 +92,25 @@ describe("inspector: wall height", () => {
     change(field(el, "Altura (m)"), "");
     expect(state.edits).toBe(1);
     expect(state.project.floors[0].walls.every((w) => !("height" in w))).toBe(true);
+  });
+});
+
+describe("inspector: wall length", () => {
+  it("applies a valid length", () => {
+    const { project, floorId, ids } = withWalls();
+    const { el, state } = mount(project, floorId, ids);
+    change(field(el, "Largo (m)"), "3");
+    expect(state.lengths).toEqual([3]);
+  });
+
+  it("ignores zero and negative input and shows the current length again", () => {
+    const { project, floorId, ids } = withWalls();
+    const { el, state } = mount(project, floorId, ids);
+    for (const bad of ["0", "-2", "0.001"]) {
+      change(field(el, "Largo (m)"), bad);
+      expect(field<HTMLInputElement>(el, "Largo (m)").value).toBe("5");
+    }
+    expect(state.lengths).toEqual([]);
   });
 });
 
