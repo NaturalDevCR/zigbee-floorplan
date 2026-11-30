@@ -8,6 +8,7 @@ import {
   flattenEdge,
   pointInPolygon,
   polygonArea,
+  polylineLength,
   projectOnSegment,
   remapControl,
   roomLabelAnchor,
@@ -223,6 +224,13 @@ describe("curves", () => {
     // parabolic segment area = 2/3 * triangle(a, control, b) = 2/3 * 2 = 4/3
     const room = { id: "r", name: "", points: [p(0, 0), p(2, 0), p(2, 2), p(0, 2)], curves: [p(1, -2), null, null, null] };
     expect(polygonArea(roomPolyline(room))).toBeCloseTo(4 + 4 / 3, 1);
+  });
+
+  it("polylineLength sums segment lengths", () => {
+    expect(polylineLength([p(0, 0)])).toBe(0);
+    expect(polylineLength([p(0, 0), p(3, 0), p(3, 4)])).toBe(7);
+    const arc = { id: "w", a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" as const, curve: p(2, 2) };
+    expect(polylineLength(wallPolyline(arc))).toBeGreaterThan(4.5);
   });
 
   it("wallPolyline is [a, b] for a straight wall", () => {

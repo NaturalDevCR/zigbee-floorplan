@@ -259,7 +259,7 @@ type Drag =
   | { kind: "label"; roomId: string; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "opening"; wallId: string; openingId: string; startScreen: Pt; moved: boolean }
   | { kind: "rotate"; id: string; startScreen: Pt; moved: boolean }
-  | { kind: "curve"; ref: CurveRef; startScreen: Pt; moved: boolean }
+  | { kind: "curve"; ref: CurveRef; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "ridge"; roomId: string; startScreen: Pt; moved: boolean }
   | { kind: "marquee"; start: Pt; startScreen: Pt; current: Pt; additive: boolean };
 
@@ -293,7 +293,9 @@ export class SelectTool implements Tool {
       return;
     }
     if (hit?.kind === "curve") {
-      this.drag = { kind: "curve", ref: hit.ref, startScreen: screen, moved: false };
+      const e = curveEdge(host.floor, hit.ref);
+      const offset = e ? sub(curveHandlePos(e), world) : { x: 0, y: 0 };
+      this.drag = { kind: "curve", ref: hit.ref, startScreen: screen, moved: false, offset };
       return;
     }
     if (hit?.kind === "ridge") {
@@ -370,7 +372,7 @@ export class SelectTool implements Tool {
       if (it) host.setPreview(updateItem(host.project, host.floor.id, d.id, { rotation: rotationToward(it, world, ev.shiftKey) }));
     } else if (d.kind === "curve") {
       const e = curveEdge(host.floor, d.ref);
-      if (e) host.setPreview(applyCurveHandle(host.project, host.floor.id, d.ref, e, world, 8 / host.vp.scale));
+      if (e) host.setPreview(applyCurveHandle(host.project, host.floor.id, d.ref, e, add(world, d.offset), 8 / host.vp.scale));
     } else if (d.kind === "ridge") {
       host.setPreview(aimRidge(host.project, host.floor, d.roomId, world, ev.shiftKey));
     }
@@ -400,7 +402,7 @@ export class SelectTool implements Tool {
     host.setPreview(null);
     if (d.kind === "curve") {
       const e = curveEdge(host.floor, d.ref);
-      if (e) host.commit((p) => applyCurveHandle(p, host.floor.id, d.ref, e, world, 8 / host.vp.scale));
+      if (e) host.commit((p) => applyCurveHandle(p, host.floor.id, d.ref, e, add(world, d.offset), 8 / host.vp.scale));
       return;
     }
     if (d.kind === "ridge") {

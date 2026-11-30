@@ -1,7 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { DEVICE_DRAG_TYPE } from "../canvas/zfp-canvas";
 import { DEVICE_PREFIX } from "../canvas/tools";
-import { dist, polygonArea, roomPolyline } from "../geometry";
+import { polygonArea, polylineLength, roomPolyline, wallPolyline } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
 import { MATERIALS, SLAB_MATERIALS, WALL_MATERIALS, materialDb } from "../materials";
 import { BANDS } from "../rf/colormap";
@@ -155,7 +155,7 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
     const mats = new Set(walls.map((w) => w.material));
     const thick = new Set(walls.map((w) => w.thickness));
     const mat = mats.size === 1 ? walls[0].material : "";
-    const total = walls.reduce((s, w) => s + dist(w.a, w.b), 0);
+    const total = walls.reduce((s, w) => s + polylineLength(wallPolyline(w)), 0);
     parts.push(html`<section>
       <div class="section-title">${walls.length === 1 ? t("inspector.wall") : t("inspector.walls", { n: walls.length })}</div>
       <label class="field"

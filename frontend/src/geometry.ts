@@ -168,6 +168,12 @@ export function remapControl(c: Pt, a: Pt, b: Pt, a2: Pt, b2: Pt): Pt | undefine
   return { x: a2.x + u * d2.x - w * d2.y, y: a2.y + u * d2.y + w * d2.x };
 }
 
+export function polylineLength(pts: Pt[]): number {
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) len += dist(pts[i - 1], pts[i]);
+  return len;
+}
+
 export function wallPolyline(wall: Wall): Pt[] {
   return flattenEdge(wall.a, wall.b, wall.curve);
 }
