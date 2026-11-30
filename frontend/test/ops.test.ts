@@ -1122,6 +1122,24 @@ describe("roof", () => {
   });
 });
 
+describe("updateFloor wall heights", () => {
+  it("drops wall heights at or above a lowered floor height, so raising it again keeps them full", () => {
+    const b = addBuilding(createProject(), "House");
+    const f = addFloor(b.project, "Ground", b.buildingId);
+    const w = (y: number) => ({ a: { x: 0, y }, b: { x: 5, y }, thickness: 0.1, material: "brick" as const });
+    const { project, ids } = addWalls(f.project, f.floorId, [w(0), w(1)]);
+    let next = setWallHeight(project, f.floorId, [ids[0]], 2.5);
+    next = setWallHeight(next, f.floorId, [ids[1]], 1);
+    next = updateFloor(next, f.floorId, { height: 2 });
+    const walls = next.floors[0].walls;
+    expect("height" in walls[0]).toBe(false);
+    expect(walls[1].height).toBe(1);
+    next = updateFloor(next, f.floorId, { height: 3 });
+    expect("height" in next.floors[0].walls[0]).toBe(false);
+    expect(next.floors[0].walls[1].height).toBe(1);
+  });
+});
+
 describe("setWallLength", () => {
   function withWalls(walls: { a: { x: number; y: number }; b: { x: number; y: number } }[]) {
     const { project, floorId } = withFloor();

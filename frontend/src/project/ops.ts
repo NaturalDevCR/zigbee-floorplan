@@ -291,7 +291,17 @@ export function addFloor(p: Project, name: string, buildingId: string): { projec
 }
 
 export function updateFloor(p: Project, floorId: string, patch: Partial<Omit<Floor, "id">>): Project {
-  const next = mapFloor(p, floorId, (f) => ({ ...f, ...patch }));
+  const next = mapFloor(p, floorId, (f) => {
+    const out = { ...f, ...patch };
+    if (patch.height !== undefined && patch.height < f.height) {
+      out.walls = out.walls.map((w) => {
+        if (w.height === undefined || w.height < patch.height!) return w;
+        const { height: _drop, ...rest } = w;
+        return rest;
+      });
+    }
+    return out;
+  });
   return { ...next, floors: sortFloors(next.floors) };
 }
 
