@@ -52,6 +52,29 @@ describe("model", () => {
     expect(scene.rssi(e, "g", { x: 4, y: 0 }, 1, p)).toBeCloseTo(free - 15 - 3);
   });
 
+  it("a ray through a door opening sees no wall attenuation", () => {
+    const p = modelParams(DEFAULT_RF, null);
+    const free = 5 - 40 - 10 * 2.2 * Math.log10(4);
+    const doorWall: Wall = {
+      ...wall("w", 2, -5, 2, 5),
+      openings: [{ id: "d", offset: 0.5, width: 1, material: "wood", swing: "right" }],
+    };
+    const scene = new RfScene(project([floor("g", 0, [doorWall])], { c: at("g", 0, 0) }), types({ c: "Coordinator" }));
+    // straight through the door (wall midpoint is y=0): no concrete loss
+    expect(scene.rssi(scene.emitters[0], "g", { x: 4, y: 0 }, 1, p)).toBeCloseTo(free);
+  });
+
+  it("a ray beside a door opening still crosses the wall", () => {
+    const p = modelParams(DEFAULT_RF, null);
+    const doorWall: Wall = {
+      ...wall("w", 2, -5, 2, 5),
+      openings: [{ id: "d", offset: 0.5, width: 1, material: "wood", swing: "right" }],
+    };
+    const scene = new RfScene(project([floor("g", 0, [doorWall])], { c: at("g", 0, 3) }), types({ c: "Coordinator" }));
+    const free = 5 - 40 - 10 * 2.2 * Math.log10(4);
+    expect(scene.rssi(scene.emitters[0], "g", { x: 4, y: 3 }, 1, p)).toBeCloseTo(free - 15);
+  });
+
   it("custom material overrides apply", () => {
     const scene = new RfScene(
       project([floor("g", 0, [wall("w", 2, -5, 2, 5)])], { c: at("g", 0, 0) }, { materials: { concrete: 5 } }),

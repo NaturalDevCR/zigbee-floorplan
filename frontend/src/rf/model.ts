@@ -1,3 +1,4 @@
+import { wallSegmentsExcludingOpenings } from "../geometry";
 import { materialDb } from "../materials";
 import { WallGrid } from "../spatial-grid";
 import type { Calibration, DeviceType, Floor, Project, Pt, RfSettings } from "../types";
@@ -91,7 +92,13 @@ export class RfScene {
       const offset = offsets.get(buildingId) ?? { x: 0, y: 0 };
       stack.forEach((raw, order) => {
         const floor = toSite(raw, offset);
-        this.floors.set(raw.id, { floor, order, grid: new WallGrid(floor.walls, 1), buildingId, offset });
+        this.floors.set(raw.id, {
+          floor,
+          order,
+          grid: new WallGrid(floor.walls.flatMap((w) => wallSegmentsExcludingOpenings(w).map((seg) => ({ ...w, ...seg }))), 1),
+          buildingId,
+          offset,
+        });
       });
     }
     for (const [ieee, pl] of Object.entries(project.placements)) {
