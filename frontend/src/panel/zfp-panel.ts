@@ -1763,6 +1763,8 @@ export class ZigbeeFloorplanPanel extends LitElement {
          controls share the first row, notices and messages take the full width, zoom stays at the
          bottom-right so it doesn't move when a toast appears. */
       .narrow .overlay-grid {
+        /* the narrow tool rail floats over the plan's bottom edge */
+        padding-bottom: 84px;
         grid-template-columns: minmax(0, 1fr) auto;
         grid-template-rows: auto auto minmax(0, 1fr) auto auto;
         grid-template-areas:
@@ -1800,7 +1802,31 @@ export class ZigbeeFloorplanPanel extends LitElement {
         .ov-left.layers-open {
           min-width: 0;
         }
-        .popover {
+        .ov-left .popover {
+          position: static;
+          max-height: 50vh;
+        }
+      }
+      .fab {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 36px;
+        padding: 0 12px;
+        border-radius: 18px;
+        border: 1px solid var(--zfp-divider);
+        background: var(--zfp-surface);
+        box-shadow: var(--zfp-shadow);
+        cursor: pointer;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--zfp-text);
+      }
+      .fab.active {
+        border-color: var(--zfp-accent);
+        color: var(--zfp-accent);
+      }
+      .popover {
         position: absolute;
         top: 44px;
         left: 0;
