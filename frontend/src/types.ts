@@ -23,6 +23,8 @@ export interface Wall {
   thickness: number;
   material: MaterialId;
   openings?: Opening[];
+  /** quadratic Bézier control point (world coords); absent = straight */
+  curve?: Pt;
 }
 
 export interface Opening {
@@ -41,6 +43,8 @@ export interface Room {
   points: Pt[];
   /** world coords; absent = auto-placed near the top-left corner */
   labelPos?: Pt;
+  /** curves[i] bows the edge points[i] → points[(i + 1) % n]; null = straight */
+  curves?: (Pt | null)[];
 }
 
 export type ItemType = "chair" | "table" | "sofa" | "bed" | "firepit" | "generic";

@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
   bboxOf,
+  controlFromMidpoint,
+  curveMidpoint,
   distToSegment,
   doorSymbol,
+  flattenEdge,
   pointInPolygon,
   polygonArea,
   projectOnSegment,
   roomLabelAnchor,
+  roomPolyline,
   segIntersect,
   segIntersectPoint,
+  wallPolyline,
   wallSegmentsExcludingOpenings,
 } from "../src/geometry";
 
@@ -181,4 +186,47 @@ describe("doorSymbol", () => {
       expect(l.hinge).not.toEqual(r.hinge);
     });
   }
+});
+
+describe("curves", () => {
+  it("flattenEdge is just the endpoints for a straight edge", () => {
+    expect(flattenEdge(p(0, 0), p(2, 0), undefined)).toEqual([p(0, 0), p(2, 0)]);
+    expect(flattenEdge(p(0, 0), p(2, 0), null)).toEqual([p(0, 0), p(2, 0)]);
+  });
+
+  it("flattenEdge samples a quadratic Bézier including both ends", () => {
+    const pts = flattenEdge(p(0, 0), p(2, 0), p(1, 2), 4);
+    expect(pts).toHaveLength(5);
+    expect(pts[0]).toEqual(p(0, 0));
+    expect(pts[4]).toEqual(p(2, 0));
+    expect(pts[2]).toEqual(p(1, 1));
+  });
+
+  it("curveMidpoint and controlFromMidpoint are inverses", () => {
+    const a = p(0, 0);
+    const b = p(4, 0);
+    const c = p(2, 3);
+    const m = curveMidpoint(a, b, c);
+    expect(m).toEqual(p(2, 1.5));
+    expect(controlFromMidpoint(a, b, m)).toEqual(c);
+  });
+
+  it("roomPolyline equals points when nothing is curved", () => {
+    const room = { id: "r", name: "", points: [p(0, 0), p(2, 0), p(2, 2), p(0, 2)] };
+    expect(roomPolyline(room)).toBe(room.points);
+    expect(roomPolyline({ ...room, curves: [null, null, null, null] })).toBe(room.points);
+  });
+
+  it("roomPolyline area follows an outward-bowed edge", () => {
+    // 2x2 square, bottom edge (0,0)->(2,0) bowed down with control (1,-2):
+    // parabolic segment area = 2/3 * triangle(a, control, b) = 2/3 * 2 = 4/3
+    const room = { id: "r", name: "", points: [p(0, 0), p(2, 0), p(2, 2), p(0, 2)], curves: [p(1, -2), null, null, null] };
+    expect(polygonArea(roomPolyline(room))).toBeCloseTo(4 + 4 / 3, 1);
+  });
+
+  it("wallPolyline is [a, b] for a straight wall", () => {
+    const w = { id: "w", a: p(0, 0), b: p(3, 0), thickness: 0.1, material: "drywall" as const };
+    expect(wallPolyline(w)).toEqual([p(0, 0), p(3, 0)]);
+    expect(wallPolyline({ ...w, curve: p(1.5, 1) })).toHaveLength(13);
+  });
 });

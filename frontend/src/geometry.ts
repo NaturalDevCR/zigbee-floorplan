@@ -127,6 +127,49 @@ export function wallSegmentsExcludingOpenings(wall: Wall): { a: Pt; b: Pt }[] {
   return segs;
 }
 
+/** Quadratic Bézier a→b bent toward `control`, sampled into a polyline. */
+export function flattenEdge(a: Pt, b: Pt, control: Pt | null | undefined, steps = 12): Pt[] {
+  if (!control) return [a, b];
+  const out: Pt[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const u = 1 - t;
+    out.push({
+      x: u * u * a.x + 2 * u * t * control.x + t * t * b.x,
+      y: u * u * a.y + 2 * u * t * control.y + t * t * b.y,
+    });
+  }
+  out[0] = a;
+  out[steps] = b;
+  return out;
+}
+
+export const curveMidpoint = (a: Pt, b: Pt, c: Pt): Pt => ({
+  x: 0.25 * a.x + 0.5 * c.x + 0.25 * b.x,
+  y: 0.25 * a.y + 0.5 * c.y + 0.25 * b.y,
+});
+
+export const controlFromMidpoint = (a: Pt, b: Pt, m: Pt): Pt => ({
+  x: 2 * m.x - (a.x + b.x) / 2,
+  y: 2 * m.y - (a.y + b.y) / 2,
+});
+
+export function wallPolyline(wall: Wall): Pt[] {
+  return flattenEdge(wall.a, wall.b, wall.curve);
+}
+
+/** Room outline with curved edges sampled; returns `room.points` itself when no edge is curved. */
+export function roomPolyline(room: Room): Pt[] {
+  if (!room.curves?.some((c) => c)) return room.points;
+  const n = room.points.length;
+  const out: Pt[] = [];
+  for (let i = 0; i < n; i++) {
+    const seg = flattenEdge(room.points[i], room.points[(i + 1) % n], room.curves[i]);
+    for (let k = 0; k < seg.length - 1; k++) out.push(seg[k]);
+  }
+  return out;
+}
+
 export interface DoorSymbol {
   /** the opening's two ends on the wall, in a→b order */
   jambs: [Pt, Pt];
