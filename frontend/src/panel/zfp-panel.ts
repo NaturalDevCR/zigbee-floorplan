@@ -1000,7 +1000,10 @@ export class ZigbeeFloorplanPanel extends LitElement {
         if (e.detail.ids.length && this.canEdit) this._tab = "inspector";
       }}
       @zfp-device-click=${(e: CustomEvent<{ ieee: string }>) => this.openDevice(e.detail.ieee)}
-      @zfp-placed=${() => (this._placing = null)}
+      @zfp-placed=${(e: CustomEvent<{ ieee: string | null }>) => {
+        this._placing = null;
+        if (e.detail.ieee) this.revealDevices();
+      }}
       @zfp-text-placed=${this.onTextPlaced}
       @zfp-calibrate=${this.onCalibrate}
       @zfp-open-building=${(e: CustomEvent<{ id: string }>) => this.setBuilding(e.detail.id)}
