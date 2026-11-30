@@ -485,6 +485,17 @@ describe("ghost floor overlay", () => {
     expect(normalizeProject(raw).floors[0].ghostFloorId).toBeUndefined();
   });
 
+  it("removeBuilding clears ghostFloorId on floors that referenced its floors", () => {
+    const { project, floorId, buildingId } = withFloor();
+    const other = addBuilding(project, "Garage");
+    const { project: p1, floorId: garageFloor } = addFloor(other.project, "Ground", other.buildingId);
+    const second = addFloor(p1, "First", buildingId);
+    const p2 = setGhostFloor(setGhostFloor(second.project, floorId, garageFloor), second.floorId, floorId);
+    const removed = removeBuilding(p2, other.buildingId);
+    expect("ghostFloorId" in removed.floors.find((f) => f.id === floorId)!).toBe(false);
+    expect(removed.floors.find((f) => f.id === second.floorId)?.ghostFloorId).toBe(floorId);
+  });
+
   it("removeFloor clears ghostFloorId on floors that referenced the removed floor", () => {
     const { project, floorId, buildingId } = withFloor();
     const second = addFloor(project, "First", buildingId);

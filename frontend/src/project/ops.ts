@@ -189,6 +189,19 @@ export function updateBuilding(p: Project, buildingId: string, patch: Partial<Om
   return { ...p, buildings: p.buildings.map((b) => (b.id === buildingId ? { ...b, ...patch } : b)) };
 }
 
+/** `f` without its ghost overlay reference. */
+function clearGhost(f: Floor): Floor {
+  const { ghostFloorId: _drop, ...rest } = f;
+  return rest;
+}
+
+/** `floors` minus the `gone` ones, with ghost references to them cleared. */
+function dropFloors(floors: Floor[], gone: Set<string>): Floor[] {
+  return floors
+    .filter((f) => !gone.has(f.id))
+    .map((f) => (f.ghostFloorId && gone.has(f.ghostFloorId) ? clearGhost(f) : f));
+}
+
 /** Removes a building with its floors and the device placements on them. */
 export function removeBuilding(p: Project, buildingId: string): Project {
   const gone = new Set(floorsOf(p, buildingId).map((f) => f.id));
@@ -196,7 +209,7 @@ export function removeBuilding(p: Project, buildingId: string): Project {
   return {
     ...p,
     buildings: p.buildings.filter((b) => b.id !== buildingId),
-    floors: p.floors.filter((f) => !gone.has(f.id)),
+    floors: dropFloors(p.floors, gone),
     placements,
   };
 }
@@ -226,27 +239,14 @@ export function updateFloor(p: Project, floorId: string, patch: Partial<Omit<Flo
 }
 
 export function setGhostFloor(p: Project, floorId: string, ghostFloorId: string | undefined): Project {
-  return mapFloor(p, floorId, (f) => {
-    if (ghostFloorId === undefined) {
-      const { ghostFloorId: _drop, ...rest } = f;
-      return rest;
-    }
-    return { ...f, ghostFloorId };
-  });
+  return mapFloor(p, floorId, (f) => (ghostFloorId === undefined ? clearGhost(f) : { ...f, ghostFloorId }));
 }
 
 export function removeFloor(p: Project, floorId: string): Project {
   const placements = Object.fromEntries(
     Object.entries(p.placements).filter(([, pl]) => pl.floorId !== floorId),
   );
-  const floors = p.floors
-    .filter((f) => f.id !== floorId)
-    .map((f) => {
-      if (f.ghostFloorId !== floorId) return f;
-      const { ghostFloorId: _drop, ...rest } = f;
-      return rest;
-    });
-  return { ...p, floors, placements };
+  return { ...p, floors: dropFloors(p.floors, new Set([floorId])), placements };
 }
 
 export function duplicateFloor(p: Project, floorId: string): { project: Project; floorId: string } {
