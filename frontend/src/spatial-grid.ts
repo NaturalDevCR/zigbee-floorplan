@@ -1,12 +1,18 @@
 import { bboxOf, segIntersect } from "./geometry";
 import type { Pt, Wall } from "./types";
 
+/** Anything with a straight extent the grid can index. */
+export interface Segment {
+  a: Pt;
+  b: Pt;
+}
+
 /**
  * Uniform grid over wall segments for fast "which walls does this ray cross"
  * queries. Walls are inserted into every cell their bounding box covers; rays
  * are traversed with a conservative DDA, then confirmed exactly.
  */
-export class WallGrid {
+export class WallGrid<W extends Segment = Wall> {
   private readonly cells = new Map<number, number[]>();
   private readonly stamp: Uint32Array;
   private query = 0;
@@ -16,7 +22,7 @@ export class WallGrid {
   private readonly rows: number;
 
   constructor(
-    readonly walls: Wall[],
+    readonly walls: W[],
     readonly cell = 1,
   ) {
     this.stamp = new Uint32Array(walls.length);
@@ -50,13 +56,13 @@ export class WallGrid {
   }
 
   /** Walls whose segment touches or crosses the segment a→b. */
-  crossed(a: Pt, b: Pt): Wall[] {
+  crossed(a: Pt, b: Pt): W[] {
     if (!this.walls.length) return [];
     if (++this.query === 0xffffffff) {
       this.stamp.fill(0);
       this.query = 1;
     }
-    const out: Wall[] = [];
+    const out: W[] = [];
     const q = this.query;
     const visit = (c: number, r: number) => {
       if (c < 0 || r < 0 || c >= this.cols || r >= this.rows) return;

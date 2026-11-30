@@ -24,7 +24,7 @@ export function calibrate(scene: RfScene, links: ZLink[]): Calibration {
     const rx = scene.nodes.get(rxIeee);
     if (!tx || !rx) return;
     const d = scene.distance(tx.floorId, tx.pos, tx.height, rx.floorId, rx.pos, rx.height);
-    const obstruction = scene.obstruction(tx.floorId, tx.pos, rx.floorId, rx.pos);
+    const obstruction = scene.obstruction(tx.floorId, tx.pos, rx.floorId, rx.pos, tx.height, rx.height);
     xs.push(10 * Math.log10(d));
     ys.push(tx.tx - lqiToRssi(lqi) - obstruction);
   };

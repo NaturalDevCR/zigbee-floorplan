@@ -1250,6 +1250,15 @@ describe("half walls", () => {
     const dup = duplicateFloor(p2, floorId);
     expect(dup.project.floors.find((f) => f.id === dup.floorId)!.walls[0].height).toBe(1);
   });
+
+  it("rfProject carries wall heights to the RF worker", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick" }]);
+    const p2 = setWallHeight(p1, floorId, ids, 1);
+    expect(rfProject(p2)).toBe(p2);
+    const withItem = addItem(p2, floorId, "sofa", p(1, 1), "Sofa").project;
+    expect(rfProject(withItem).floors[0].walls[0].height).toBe(1);
+  });
 });
 
 describe("door opening side", () => {

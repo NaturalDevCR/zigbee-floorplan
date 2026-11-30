@@ -1,6 +1,6 @@
-import { wallPolyline, wallSegmentsExcludingOpenings } from "../geometry";
+import { halfWallHeight, wallPolyline, wallSegmentsExcludingOpenings } from "../geometry";
 import { materialDb } from "../materials";
-import { WallGrid } from "../spatial-grid";
+import { WallGrid, type Segment } from "../spatial-grid";
 import type { Calibration, DeviceType, Floor, Project, Pt, RfSettings, Wall } from "../types";
 
 export const DEFAULT_RF: RfSettings = {
@@ -46,7 +46,7 @@ export interface Node3 {
 interface FloorInfo {
   floor: Floor;
   order: number;
-  grid: WallGrid;
+  grid: WallGrid<RfSegment>;
   buildingId: string;
   /** offset from the floor's local coordinates to site coordinates */
   offset: Pt;
@@ -68,15 +68,37 @@ function toSite(floor: Floor, o: Pt): Floor {
   };
 }
 
+/** A straight piece of wall material as the RF model sees it. `top` is the absolute height
+ * of its top edge (floor elevation + wall height), +∞ for a full-height wall. */
+export interface RfSegment extends Wall {
+  top: number;
+}
+
 /** Straight pieces of a wall that carry material: curved walls are sampled, door spans are cut out. */
-function rfSegments(w: Wall): Wall[] {
+function rfSegments(w: Wall, floor: Floor): RfSegment[] {
+  const h = halfWallHeight(w, floor);
+  const top = h === null ? Infinity : floor.elevation + h;
   if (w.curve) {
     const pts = wallPolyline(w);
-    const out: Wall[] = [];
-    for (let i = 0; i < pts.length - 1; i++) out.push({ ...w, a: pts[i], b: pts[i + 1] });
+    const out: RfSegment[] = [];
+    for (let i = 0; i < pts.length - 1; i++) out.push({ ...w, a: pts[i], b: pts[i + 1], top });
     return out;
   }
-  return wallSegmentsExcludingOpenings(w).map((seg) => ({ ...w, ...seg }));
+  return wallSegmentsExcludingOpenings(w).map((seg) => ({ ...w, ...seg, top }));
+}
+
+/** Absolute height of the ray from→to (rising linearly from z0 to z1) where it crosses `seg`.
+ * A ray running along the segment reports its lowest point. */
+export function rayZAt(from: Pt, to: Pt, seg: Segment, z0: number, z1: number): number {
+  if (z0 === z1) return z0;
+  const rx = to.x - from.x;
+  const ry = to.y - from.y;
+  const sx = seg.b.x - seg.a.x;
+  const sy = seg.b.y - seg.a.y;
+  const den = rx * sy - ry * sx;
+  if (Math.abs(den) < 1e-12) return Math.min(z0, z1);
+  const t = ((seg.a.x - from.x) * sy - (seg.a.y - from.y) * sx) / den;
+  return z0 + (z1 - z0) * Math.min(1, Math.max(0, t));
 }
 
 /**
@@ -110,7 +132,7 @@ export class RfScene {
         this.floors.set(raw.id, {
           floor,
           order,
-          grid: new WallGrid(floor.walls.flatMap(rfSegments), 1),
+          grid: new WallGrid(floor.walls.flatMap((w) => rfSegments(w, floor)), 1),
           buildingId,
           offset,
         });
@@ -142,21 +164,33 @@ export class RfScene {
     return (this.floors.get(floorId)?.floor.elevation ?? 0) + height;
   }
 
-  /** Wall + slab attenuation between two points (dB). */
-  obstruction(fromFloor: string, from: Pt, toFloor: string, to: Pt): number {
+  /** Wall + slab attenuation between two points (dB). `fromH`/`toH` are heights above each
+   * point's floor; a half wall only counts where the ray passes at or below its top. */
+  obstruction(fromFloor: string, from: Pt, toFloor: string, to: Pt, fromH = RX_HEIGHT, toH = RX_HEIGHT): number {
     const a = this.floors.get(fromFloor);
     const b = this.floors.get(toFloor);
     if (!a || !b) return 0;
-    let loss = 0;
-    for (const w of b.grid.crossed(from, to)) loss += materialDb(this.settings, w.material);
+    const z0 = a.floor.elevation + fromH;
+    const z1 = b.floor.elevation + toH;
+    let loss = this.addWallLoss(0, b.grid, from, to, z0, z1);
     if (a !== b) {
-      for (const w of a.grid.crossed(from, to)) loss += materialDb(this.settings, w.material);
+      loss = this.addWallLoss(loss, a.grid, from, to, z0, z1);
       if (a.buildingId === b.buildingId) {
         const stack = this.stacks.get(a.buildingId)!;
         const lo = Math.min(a.order, b.order);
         const hi = Math.max(a.order, b.order);
         for (let i = lo + 1; i <= hi; i++) loss += materialDb(this.settings, stack[i].slab);
       }
+    }
+    return loss;
+  }
+
+  /** `loss` plus the material of every segment the ray crosses at or below its top. Adds in
+   * crossing order onto the running total, so full walls sum exactly as they always did. */
+  private addWallLoss(loss: number, grid: WallGrid<RfSegment>, from: Pt, to: Pt, z0: number, z1: number): number {
+    for (const w of grid.crossed(from, to)) {
+      if (w.top !== Infinity && rayZAt(from, to, w, z0, z1) > w.top) continue;
+      loss += materialDb(this.settings, w.material);
     }
     return loss;
   }
@@ -169,7 +203,7 @@ export class RfScene {
   /** Estimated RSSI (dBm) at a point from an emitter. */
   rssi(e: Node3, floorId: string, pt: Pt, height: number, p: ModelParams): number {
     const d = this.distance(e.floorId, e.pos, e.height, floorId, pt, height);
-    return e.tx - p.refLoss - 10 * p.exponent * Math.log10(d) - this.obstruction(e.floorId, e.pos, floorId, pt);
+    return e.tx - p.refLoss - 10 * p.exponent * Math.log10(d) - this.obstruction(e.floorId, e.pos, floorId, pt, e.height, height);
   }
 
   /** Free-space upper bound, used to prune expensive wall checks. */
