@@ -1,10 +1,13 @@
 import { add, bboxOf, dist, unionBBox } from "../geometry";
+import { ITEM_CATALOG, isItemType } from "../items";
 import { isMaterialId } from "../materials";
 import { DEFAULT_RF } from "../rf/model";
 import type {
   Building,
   Floor,
   FloorBackground,
+  Item,
+  ItemType,
   MaterialId,
   Opening,
   Placement,
@@ -203,6 +206,7 @@ export function duplicateFloor(p: Project, floorId: string): { project: Project;
       ...(w.openings ? { openings: freshOpenings(w.openings) } : {}),
     })),
     rooms: src.rooms.map((r) => ({ ...r, id: newId(), points: r.points.map((pt) => ({ ...pt })) })),
+    ...(src.items ? { items: src.items.map((it) => ({ ...it, id: newId() })) } : {}),
   };
   return { project: { ...p, floors: sortFloors([...p.floors, copy]) }, floorId: copy.id };
 }
@@ -346,6 +350,19 @@ export function updateRoom(p: Project, floorId: string, id: string, patch: Parti
   }));
 }
 
+export function addItem(p: Project, floorId: string, type: ItemType, at: Pt, name: string): { project: Project; id: string } {
+  const def = ITEM_CATALOG[type];
+  const item: Item = { id: newId(), type, name, x: at.x, y: at.y, width: def.width, depth: def.depth, rotation: 0 };
+  return { project: mapFloor(p, floorId, (f) => ({ ...f, items: [...(f.items ?? []), item] })), id: item.id };
+}
+
+export function updateItem(p: Project, floorId: string, id: string, patch: Partial<Omit<Item, "id">>): Project {
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    items: (f.items ?? []).map((it) => (it.id === id ? { ...it, ...patch } : it)),
+  }));
+}
+
 export function moveRoomLabel(p: Project, floorId: string, id: string, pos: Pt | undefined): Project {
   return mapFloor(p, floorId, (f) => ({
     ...f,
@@ -366,11 +383,12 @@ export function removeItems(p: Project, floorId: string, ids: string[]): Project
     ...f,
     walls: f.walls.filter((w) => !set.has(w.id)),
     rooms: f.rooms.filter((r) => !set.has(r.id)),
+    ...(f.items ? { items: f.items.filter((it) => !set.has(it.id)) } : {}),
   }));
 }
 
 /**
- * Translate walls/rooms by delta. Endpoints of other walls that coincide with a
+ * Translate walls/rooms/items by delta. Endpoints of other walls that coincide with a
  * moved wall's endpoint follow, so connected walls stretch instead of tearing.
  */
 export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt): Project {
@@ -396,6 +414,7 @@ export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt)
             }
           : r,
       ),
+      ...(f.items ? { items: f.items.map((it) => (set.has(it.id) ? { ...it, x: it.x + delta.x, y: it.y + delta.y } : it)) } : {}),
     };
   });
 }
@@ -537,6 +556,25 @@ function normBackground(raw: unknown): FloorBackground | undefined {
   return bg;
 }
 
+function normItem(raw: unknown): Item | null {
+  const it = obj(raw);
+  if (!isItemType(it.type)) return null;
+  const x = num(it.x, NaN);
+  const y = num(it.y, NaN);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const def = ITEM_CATALOG[it.type];
+  return {
+    id: str(it.id, newId()),
+    type: it.type,
+    name: typeof it.name === "string" ? it.name : "",
+    x,
+    y,
+    width: Math.max(0.1, num(it.width, def.width)),
+    depth: Math.max(0.1, num(it.depth, def.depth)),
+    rotation: num(it.rotation, 0),
+  };
+}
+
 function normFloor(raw: unknown, index: number): Floor | null {
   const f = obj(raw);
   if (typeof f.id !== "string" || !f.id) return null;
@@ -555,6 +593,7 @@ function normFloor(raw: unknown, index: number): Floor | null {
   const bg = normBackground(f.background);
   if (bg) floor.background = bg;
   if (typeof f.ghostFloorId === "string" && f.ghostFloorId) floor.ghostFloorId = f.ghostFloorId;
+  if (Array.isArray(f.items)) floor.items = f.items.map(normItem).filter((it): it is Item => !!it);
   return floor;
 }
 

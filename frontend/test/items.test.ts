@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import { ITEM_CATALOG, isItemType, itemCorners } from "../src/items";
+import {
+  addBuilding,
+  addFloor,
+  addItem,
+  createProject,
+  moveItems,
+  normalizeProject,
+  removeItems,
+  updateItem,
+} from "../src/project/ops";
+
+const p = (x: number, y: number) => ({ x, y });
+
+function withFloor() {
+  const b = addBuilding(createProject(), "House");
+  const { project, floorId } = addFloor(b.project, "Ground", b.buildingId);
+  return { project, floorId };
+}
+
+describe("item catalog", () => {
+  it("recognizes catalog types only", () => {
+    expect(isItemType("chair")).toBe(true);
+    expect(isItemType("spaceship")).toBe(false);
+  });
+
+  it("computes rotated corners", () => {
+    const item = { id: "i", type: "table" as const, name: "T", x: 0, y: 0, width: 2, depth: 1, rotation: 90 };
+    const c = itemCorners(item).map((pt) => ({ x: Math.round(pt.x * 1e6) / 1e6, y: Math.round(pt.y * 1e6) / 1e6 }));
+    expect(c).toEqual([p(0.5, -1), p(0.5, 1), p(-0.5, 1), p(-0.5, -1)]);
+  });
+});
+
+describe("item ops", () => {
+  it("adds an item with catalog default size", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addItem(project, floorId, "sofa", p(3, 4), "Sofa");
+    expect(p1.floors[0].items).toEqual([
+      { id, type: "sofa", name: "Sofa", x: 3, y: 4, width: ITEM_CATALOG.sofa.width, depth: ITEM_CATALOG.sofa.depth, rotation: 0 },
+    ]);
+  });
+
+  it("updates, moves and removes items", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addItem(project, floorId, "chair", p(0, 0), "Chair");
+    const p2 = updateItem(p1, floorId, id, { rotation: 45, width: 0.6 });
+    expect(p2.floors[0].items![0]).toMatchObject({ rotation: 45, width: 0.6 });
+    const p3 = moveItems(p2, floorId, [id], p(1, 2));
+    expect(p3.floors[0].items![0]).toMatchObject({ x: 1, y: 2 });
+    const p4 = removeItems(p3, floorId, [id]);
+    expect(p4.floors[0].items).toEqual([]);
+  });
+
+  it("round-trips items and drops invalid ones in normalizeProject", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addItem(project, floorId, "bed", p(1, 1), "Bed");
+    const raw = JSON.parse(JSON.stringify(p1));
+    raw.floors[0].items.push({ id: "bad", type: "spaceship", name: "x", x: 0, y: 0, width: 1, depth: 1, rotation: 0 });
+    raw.floors[0].items.push({ id: "bad2", type: "chair", name: "x", x: "nope", y: 0, width: 1, depth: 1, rotation: 0 });
+    const normalized = normalizeProject(raw);
+    expect(normalized.floors[0].items?.map((i) => i.id)).toEqual([id]);
+  });
+
+  it("leaves items absent for floors saved before items existed", () => {
+    const { project } = withFloor();
+    const normalized = normalizeProject(JSON.parse(JSON.stringify(project)));
+    expect(normalized.floors[0].items).toBeUndefined();
+  });
+});

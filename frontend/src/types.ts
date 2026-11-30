@@ -43,6 +43,23 @@ export interface Room {
   labelPos?: Pt;
 }
 
+export type ItemType = "chair" | "table" | "sofa" | "bed" | "firepit" | "generic";
+
+/** A piece of furniture: an oriented rectangle centered on (x, y). */
+export interface Item {
+  id: string;
+  type: ItemType;
+  name: string;
+  x: number;
+  y: number;
+  /** meters, along the item's own x axis */
+  width: number;
+  /** meters, along the item's own y axis */
+  depth: number;
+  /** degrees, clockwise (SVG convention) */
+  rotation: number;
+}
+
 export interface FloorBackground {
   imageId: string;
   /** natural size in pixels */
@@ -83,6 +100,7 @@ export interface Floor {
   background?: FloorBackground;
   /** another floor's id, shown as a dim alignment reference; never rendered interactively */
   ghostFloorId?: string;
+  items?: Item[];
 }
 
 export interface Placement {
