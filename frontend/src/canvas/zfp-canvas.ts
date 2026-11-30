@@ -34,7 +34,7 @@ import {
 import { getTopology, isRoute } from "../topology";
 import { mdiBatteryAlertVariantOutline, mdiHelpCircleOutline, mdiPlus } from "../ui/icons";
 import { tokens } from "../ui/styles";
-import { snapPoint, type SnapResult } from "./snapping";
+import { snapContextFor, snapPoint, type SnapOptions, type SnapResult } from "./snapping";
 import {
   createTool,
   curveEdge,
@@ -101,7 +101,8 @@ interface ViewLayer {
 const BUILDING_PAD = 0.6;
 
 const DEVICE_R = 15;
-const SNAP_PX = 10;
+/** screen pixels within which vertex / wall / axis snaps engage */
+const SNAP_PX = 8;
 const HIT_PAD_PX = 6;
 
 /**
@@ -128,6 +129,8 @@ export class ZfpCanvas extends LitElement {
     wallThickness: { attribute: false },
     itemType: { attribute: false },
     gridSize: { attribute: false },
+    snapGrid: { attribute: false },
+    snapObjects: { attribute: false },
     highlight: { attribute: false },
     editHint: { attribute: false },
     _vp: { state: true },
@@ -155,6 +158,10 @@ export class ZfpCanvas extends LitElement {
   declare wallThickness: number;
   declare itemType: ItemType;
   declare gridSize: number;
+  /** "Grilla" toggle: grid points, grid-line crossings and the axis lock */
+  declare snapGrid: boolean;
+  /** "Objetos" toggle: wall ends, room corners and wall bodies */
+  declare snapObjects: boolean;
   declare highlight: string | null;
   /** user could edit but is in view mode: hint when they try to drag */
   declare editHint: boolean;
@@ -200,6 +207,8 @@ export class ZfpCanvas extends LitElement {
     this.wallThickness = 0.15;
     this.itemType = "chair";
     this.gridSize = 0.25;
+    this.snapGrid = true;
+    this.snapObjects = true;
     this.highlight = null;
     this.editHint = false;
     this._vp = { scale: 40, tx: 0, ty: 0 };
@@ -592,19 +601,17 @@ export class ZfpCanvas extends LitElement {
     return toWorld(this._vp, this.eventPoint(ev));
   }
 
-  private snap(raw: Pt, opts: { anchor?: Pt | null; exclude?: Pt[]; free?: boolean; gridOnly?: boolean } = {}): SnapResult {
-    const f = this.floor;
-    const vertices = f ? [...f.walls.flatMap((w) => [w.a, w.b]), ...f.rooms.flatMap((r) => r.points)] : [];
-    return snapPoint(raw, {
-      grid: this.gridSize,
-      vertices: opts.gridOnly ? [] : vertices,
-      walls: opts.gridOnly ? [] : (f?.walls.filter((w) => !w.curve) ?? []),
-      tolerance: SNAP_PX / this._vp.scale,
-      anchor: opts.anchor ?? null,
-      angleStep: 15,
-      disabled: opts.free,
-      exclude: opts.exclude,
-    });
+  private snap(raw: Pt, opts: SnapOptions = {}): SnapResult {
+    // snap against the committed floor: a preview would offer a dragged vertex's own last position
+    const floor = this.project?.floors.find((f) => f.id === this.floorId);
+    return snapPoint(
+      raw,
+      snapContextFor(
+        floor,
+        { grid: this.gridSize, tolerance: SNAP_PX / this._vp.scale, gridOn: this.snapGrid, objectsOn: this.snapObjects },
+        opts,
+      ),
+    );
   }
 
   private hitTest(ev: { clientX: number; clientY: number }, includeGeometry = this.editable): Hit | null {

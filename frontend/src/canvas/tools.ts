@@ -41,7 +41,7 @@ import {
 } from "../project/ops";
 import { rectFitsOutline } from "../roof";
 import type { Floor, Item, ItemType, MaterialId, Project, Pt, Room, Wall } from "../types";
-import type { SnapResult } from "./snapping";
+import type { SnapOptions, SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
 
 export type ToolId =
@@ -85,7 +85,7 @@ export interface ToolHost {
   readonly gridSize: number;
   world(ev: PointerEvent | MouseEvent): Pt;
   toScreen(p: Pt): Pt;
-  snap(raw: Pt, opts?: { anchor?: Pt | null; exclude?: Pt[]; free?: boolean; gridOnly?: boolean }): SnapResult;
+  snap(raw: Pt, opts?: SnapOptions): SnapResult;
   hitTest(ev: PointerEvent | MouseEvent): Hit | null;
   commit(fn: (p: Project) => Project): void;
   select(ids: string[]): void;
@@ -120,8 +120,8 @@ export function snapMarker(host: ToolHost, snap: SnapResult | null): SVGTemplate
       return svg`<rect class="snap vertex" x=${s.x - 6} y=${s.y - 6} width="12" height="12" rx="2"></rect>`;
     case "wall":
       return svg`<path class="snap wall" d="M${s.x} ${s.y - 7}L${s.x + 7} ${s.y}L${s.x} ${s.y + 7}L${s.x - 7} ${s.y}Z"></path>`;
-    case "angle":
-      return svg`<circle class="snap angle" cx=${s.x} cy=${s.y} r="6"></circle>`;
+    case "axis":
+      return svg`<circle class="snap axis" cx=${s.x} cy=${s.y} r="6"></circle>`;
     default:
       return svg`<circle class="snap grid" cx=${s.x} cy=${s.y} r="3.5"></circle>`;
   }

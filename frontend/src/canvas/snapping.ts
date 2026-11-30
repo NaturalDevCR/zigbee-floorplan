@@ -1,71 +1,180 @@
 import { dist, projectOnSegment } from "../geometry";
-import type { Pt, Wall } from "../types";
+import type { Floor, Pt, Wall } from "../types";
 
 export interface SnapContext {
+  /** grid step, meters */
   grid: number;
   vertices: Pt[];
+  /** straight walls the cursor may snap onto */
   walls: Wall[];
   /** world-space distance considered "close" */
   tolerance: number;
+  /** "Grilla": snap to grid points / grid lines (and the axis lock) */
+  gridOn: boolean;
+  /** "Objetos": snap to wall ends, room corners and wall bodies */
+  objectsOn: boolean;
+  /** previous point of a drawing tool: enables the horizontal/vertical axis lock */
   anchor?: Pt | null;
-  /** degrees */
-  angleStep?: number;
+  /** Shift held: no snapping at all */
   disabled?: boolean;
-  /** vertices to ignore (e.g. the one being dragged) */
+  /** vertices to ignore (e.g. the one being dragged); walls ending there are ignored too */
   exclude?: Pt[];
 }
 
-export type SnapKind = "none" | "grid" | "vertex" | "wall" | "angle";
+/** What a tool asks for; the canvas turns it into a `SnapContext`. */
+export interface SnapOptions {
+  anchor?: Pt | null;
+  exclude?: Pt[];
+  /** Shift held */
+  free?: boolean;
+  /** grid only: ignore vertices and walls */
+  gridOnly?: boolean;
+}
+
+export type SnapKind = "none" | "grid" | "vertex" | "wall" | "axis";
 
 export interface SnapResult {
   pt: Pt;
   kind: SnapKind;
 }
 
+const SAME = 1e-6;
 const roundTo = (v: number, step: number) => Math.round(v / step) * step;
-const clean = (v: number) => Math.round(v * 1e6) / 1e6;
+/** strips float noise (0.30000000000000004 → 0.3) and turns -0 into 0 */
+const clean = (v: number) => Math.round(v * 1e6) / 1e6 + 0;
+const validStep = (g: number) => Number.isFinite(g) && g > 0;
 
-/** Snap priority: vertex > wall body > angle from anchor > grid. */
+/** Nearest grid point; `raw` unchanged for an invalid step. */
+export function gridPoint(raw: Pt, grid: number): Pt {
+  if (!validStep(grid)) return { x: raw.x, y: raw.y };
+  return { x: clean(roundTo(raw.x, grid)), y: clean(roundTo(raw.y, grid)) };
+}
+
+/** Where wall `w` crosses the vertical line x = `x`, if inside the wall. */
+function crossX(w: Wall, x: number): Pt | null {
+  const dx = w.b.x - w.a.x;
+  if (Math.abs(dx) < SAME) return null;
+  const t = (x - w.a.x) / dx;
+  return t < -SAME || t > 1 + SAME ? null : { x, y: w.a.y + t * (w.b.y - w.a.y) };
+}
+
+/** Where wall `w` crosses the horizontal line y = `y`, if inside the wall. */
+function crossY(w: Wall, y: number): Pt | null {
+  const dy = w.b.y - w.a.y;
+  if (Math.abs(dy) < SAME) return null;
+  const t = (y - w.a.y) / dy;
+  return t < -SAME || t > 1 + SAME ? null : { x: w.a.x + t * (w.b.x - w.a.x), y };
+}
+
+function nearest(pts: (Pt | null)[], to: Pt): Pt | null {
+  let best: Pt | null = null;
+  let bestD = Infinity;
+  for (const q of pts) {
+    if (!q) continue;
+    const d = dist(q, to);
+    if (d < bestD) {
+      best = q;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+/**
+ * Point on straight wall `w` for a cursor at `raw` (`on` = raw projected onto w). With the grid on:
+ * where w crosses the horizontal/vertical through the anchor when that is within tolerance of the
+ * cursor, else where it crosses the nearest grid line; null when no grid line crosses the wall.
+ * With the grid off: the projection itself.
+ */
+function wallSnapPoint(w: Wall, on: Pt, raw: Pt, ctx: SnapContext): Pt | null {
+  if (!ctx.gridOn || !validStep(ctx.grid)) return on;
+  const a = ctx.anchor;
+  if (a) {
+    const axis = nearest(
+      [crossX(w, a.x), crossY(w, a.y)].filter((q) => q !== null && dist(q, raw) <= ctx.tolerance),
+      raw,
+    );
+    if (axis) return axis;
+  }
+  const g = ctx.grid;
+  return nearest(
+    [
+      crossX(w, Math.floor(on.x / g) * g),
+      crossX(w, Math.ceil(on.x / g) * g),
+      crossY(w, Math.floor(on.y / g) * g),
+      crossY(w, Math.ceil(on.y / g) * g),
+    ],
+    on,
+  );
+}
+
+/**
+ * Snap priority: vertex (Objetos) > wall at a grid-line crossing (Objetos) > horizontal/vertical
+ * axis lock from the anchor (Grilla) > grid point (Grilla) > free.
+ */
 export function snapPoint(raw: Pt, ctx: SnapContext): SnapResult {
   if (ctx.disabled) return { pt: raw, kind: "none" };
-  const excluded = (p: Pt) => ctx.exclude?.some((e) => dist(e, p) < 1e-6) ?? false;
+  const excluded = (p: Pt) => ctx.exclude?.some((e) => dist(e, p) < SAME) ?? false;
 
-  let best: Pt | null = null;
-  let bestD = ctx.tolerance;
-  for (const v of ctx.vertices) {
-    if (excluded(v)) continue;
-    const d = dist(v, raw);
-    if (d <= bestD) {
-      best = v;
-      bestD = d;
+  if (ctx.objectsOn) {
+    let best: Pt | null = null;
+    let bestD = ctx.tolerance;
+    for (const v of ctx.vertices) {
+      if (excluded(v)) continue;
+      const d = dist(v, raw);
+      if (d <= bestD) {
+        best = v;
+        bestD = d;
+      }
     }
-  }
-  if (best) return { pt: { x: best.x, y: best.y }, kind: "vertex" };
+    if (best) return { pt: { x: best.x, y: best.y }, kind: "vertex" };
 
-  let wallHit: Pt | null = null;
-  bestD = ctx.tolerance;
-  for (const w of ctx.walls) {
-    const p = projectOnSegment(raw, w.a, w.b);
-    const d = dist(p, raw);
-    if (d <= bestD) {
-      wallHit = { x: clean(p.x), y: clean(p.y) };
-      bestD = d;
-    }
-  }
-  if (wallHit) return { pt: wallHit, kind: "wall" };
-
-  if (ctx.anchor && ctx.angleStep) {
-    const a = ctx.anchor;
-    const len = dist(a, raw);
-    if (len > ctx.tolerance) {
-      const step = (ctx.angleStep * Math.PI) / 180;
-      const ang = roundTo(Math.atan2(raw.y - a.y, raw.x - a.x), step);
-      const snappedLen = Math.max(ctx.grid, roundTo(len, ctx.grid));
-      const p = { x: clean(a.x + Math.cos(ang) * snappedLen), y: clean(a.y + Math.sin(ang) * snappedLen) };
-      const onRay = { x: a.x + Math.cos(ang) * len, y: a.y + Math.sin(ang) * len };
-      if (dist(onRay, raw) <= ctx.tolerance) return { pt: p, kind: "angle" };
+    const near = ctx.walls
+      .filter((w) => !w.curve && !excluded(w.a) && !excluded(w.b))
+      .map((w) => {
+        const proj = projectOnSegment(raw, w.a, w.b);
+        const on = { x: proj.x, y: proj.y };
+        return { w, on, d: dist(on, raw) };
+      })
+      .filter((h) => h.d <= ctx.tolerance)
+      .sort((x, y) => x.d - y.d);
+    for (const h of near) {
+      const pt = wallSnapPoint(h.w, h.on, raw, ctx);
+      if (pt) return { pt: { x: clean(pt.x), y: clean(pt.y) }, kind: "wall" };
     }
   }
 
-  return { pt: { x: clean(roundTo(raw.x, ctx.grid)), y: clean(roundTo(raw.y, ctx.grid)) }, kind: "grid" };
+  if (!ctx.gridOn || !validStep(ctx.grid)) return { pt: raw, kind: "none" };
+
+  const a = ctx.anchor;
+  if (a) {
+    const offH = Math.abs(raw.y - a.y);
+    const offV = Math.abs(raw.x - a.x);
+    if (Math.min(offH, offV) <= ctx.tolerance) {
+      const g = gridPoint(raw, ctx.grid);
+      return { pt: offH <= offV ? { x: g.x, y: a.y } : { x: a.x, y: g.y }, kind: "axis" };
+    }
+  }
+
+  return { pt: gridPoint(raw, ctx.grid), kind: "grid" };
+}
+
+/** Snap context for a floor: wall ends + room corners as vertices, straight walls as wall targets. */
+export function snapContextFor(
+  floor: Floor | undefined,
+  base: { grid: number; tolerance: number; gridOn: boolean; objectsOn: boolean },
+  opts: SnapOptions = {},
+): SnapContext {
+  const objects = base.objectsOn && !opts.gridOnly;
+  return {
+    grid: base.grid,
+    tolerance: base.tolerance,
+    gridOn: base.gridOn,
+    objectsOn: objects,
+    vertices: objects && floor ? [...floor.walls.flatMap((w) => [w.a, w.b]), ...floor.rooms.flatMap((r) => r.points)] : [],
+    walls: objects && floor ? floor.walls.filter((w) => !w.curve) : [],
+    anchor: opts.anchor ?? null,
+    disabled: opts.free,
+    exclude: opts.exclude,
+  };
 }
