@@ -23,6 +23,7 @@ import { textLabelAt, textLabelCorners, textLabelShown, textLabelWidth } from ".
 import { MATERIALS } from "../materials";
 import { DEFAULT_LAYERS, type Layers } from "../layers";
 import { wallDimension } from "../measurements";
+import { facesWithoutRoom, floorFaces, interiorPoint } from "../wall-faces";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
 import { buildingExtent, floorsOf, moveRoomLabel, rotatableSelection, selectionBounds, updateBuilding } from "../project/ops";
@@ -1273,7 +1274,7 @@ export class ZfpCanvas extends LitElement {
     });
   }
 
-  /** Wall lengths, with the height of half walls. */
+  /** Wall lengths (plus half-wall heights) and the areas of wall-enclosed regions no room covers. */
   private renderMeasurements(f: Floor, dx: number, dy: number) {
     const scale = this._vp.scale;
     const off = { x: dx, y: dy };
@@ -1285,7 +1286,12 @@ export class ZfpCanvas extends LitElement {
       return svg`<g class="wall-dim" transform="translate(${s.x + d.normal.x * gap} ${s.y + d.normal.y * gap}) rotate(${d.angle})">
         <text text-anchor="middle" dy="0.35em">${d.text}</text></g>`;
     });
-    return svg`<g class="measurements">${dims}</g>`;
+    const faces = scale >= 14 ? facesWithoutRoom(floorFaces(f.walls), f.rooms) : [];
+    const areas = faces.map((face) => {
+      const s = toScreen(this._vp, add(interiorPoint(face), off));
+      return svg`<text class="face-area" x=${s.x} y=${s.y} text-anchor="middle" dy="0.35em">${polygonArea(face).toFixed(1)} m²</text>`;
+    });
+    return svg`<g class="measurements">${dims}${areas}</g>`;
   }
 
   /** Door handles are draggable in the Select tool, whether or not their wall is selected. */
@@ -1814,6 +1820,25 @@ export class ZfpCanvas extends LitElement {
         stroke: var(--zfp-surface);
         stroke-width: 3px;
         stroke-linejoin: round;
+      }
+      .face-area {
+        font-size: 10.5px;
+        font-weight: 500;
+        font-style: italic;
+        font-variant-numeric: tabular-nums;
+        fill: var(--zfp-text-3);
+        opacity: 0.75;
+        paint-order: stroke;
+        stroke: var(--zfp-surface);
+        stroke-width: 3px;
+        stroke-linejoin: round;
+      }
+      .face-hover {
+        fill: var(--zfp-accent-soft);
+        stroke: var(--zfp-accent);
+        stroke-width: 2px;
+        stroke-dasharray: 6 4;
+        pointer-events: none;
       }
       .handle {
         fill: var(--zfp-surface);

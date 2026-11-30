@@ -49,6 +49,7 @@ import {
   type VertexRef,
 } from "../project/ops";
 import { rectFitsOutline } from "../roof";
+import { faceAt, facesWithoutRoom, floorFaces } from "../wall-faces";
 import { DEFAULT_TEXT_SIZE, textLabelCorners, textLabelShown } from "../text-labels";
 import type { Floor, ItemType, MaterialId, Project, Pt, Room, TextLabel, Wall } from "../types";
 import type { SnapOptions, SnapResult } from "./snapping";
@@ -728,12 +729,22 @@ export class RoomTool implements Tool {
   readonly id = "room" as const;
   private pts: Pt[] = [];
   private hover: SnapResult | null = null;
+  /** wall-enclosed region (without a room yet) under the cursor while no outline is being drawn */
+  private face: Pt[] | null = null;
+  /** `pts.length` before each of the last two presses; a double-click that began on an empty outline has 0 first */
+  private before: number[] = [];
+
+  get hoveredFace(): Pt[] | null {
+    return this.face;
+  }
 
   cursor(): string {
     return "crosshair";
   }
 
   down(ev: PointerEvent, host: ToolHost): void {
+    this.before = [...this.before.slice(-1), this.pts.length];
+    this.face = null;
     const pt = host.snap(host.world(ev), { anchor: this.pts[this.pts.length - 1] ?? null, free: ev.shiftKey }).pt;
     const tol = 10 / host.vp.scale;
     if (this.pts.length >= 3 && dist(pt, this.pts[0]) <= tol) {
@@ -745,13 +756,21 @@ export class RoomTool implements Tool {
     host.redraw();
   }
 
+  private faceUnder(host: ToolHost, world: Pt): Pt[] | null {
+    return faceAt(facesWithoutRoom(floorFaces(host.floor.walls), host.floor.rooms), world);
+  }
+
   private close(host: ToolHost): void {
     if (this.pts.length < 3) return;
-    const pts = this.pts;
-    const n = host.floor.rooms.length + 1;
+    this.create(host, this.pts);
+  }
+
+  /** Adds a room with the next default name ("Room N") and selects it. */
+  private create(host: ToolHost, pts: Pt[]): void {
+    const name = `${host.t("inspector.room")} ${host.floor.rooms.length + 1}`;
     let id = "";
     host.commit((p) => {
-      const res = addRoom(p, host.floor.id, `${host.t("inspector.room")} ${n}`, pts);
+      const res = addRoom(p, host.floor.id, name, pts);
       id = res.id;
       return res.project;
     });
@@ -762,12 +781,23 @@ export class RoomTool implements Tool {
 
   move(ev: PointerEvent, host: ToolHost): void {
     this.hover = host.snap(host.world(ev), { anchor: this.pts[this.pts.length - 1] ?? null, free: ev.shiftKey });
+    this.face = this.pts.length ? null : this.faceUnder(host, host.world(ev));
     host.redraw();
   }
 
   up(): void {}
 
-  dblclick(_ev: MouseEvent, host: ToolHost): void {
+  dblclick(ev: MouseEvent, host: ToolHost): void {
+    // both presses of this double-click started from an empty outline: fill the region under the cursor
+    if (this.before.length === 2 && this.before[0] === 0) {
+      const face = this.faceUnder(host, host.world(ev));
+      if (face) {
+        this.face = null;
+        this.before = [];
+        this.create(host, face);
+        return;
+      }
+    }
     this.close(host);
   }
 
@@ -792,11 +822,21 @@ export class RoomTool implements Tool {
   cancel(host: ToolHost): void {
     this.pts = [];
     this.hover = null;
+    this.face = null;
+    this.before = [];
     host.redraw();
   }
 
   overlay(host: ToolHost) {
-    if (!this.pts.length) return snapMarker(host, this.hover, true);
+    if (!this.pts.length) {
+      const face = this.face
+        ? svg`<polygon class="face-hover" points=${this.face.map((pt) => {
+            const s = host.toScreen(pt);
+            return `${s.x},${s.y}`;
+          }).join(" ")}></polygon>`
+        : nothing;
+      return svg`${face}${snapMarker(host, this.hover, true)}`;
+    }
     const all = this.hover ? [...this.pts, this.hover.pt] : this.pts;
     const pts = all.map((p) => host.toScreen(p));
     const area = all.length >= 3 ? polygonArea(all) : 0;
