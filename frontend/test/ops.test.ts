@@ -5,6 +5,7 @@ import {
   addBuilding,
   addFloor,
   addOpening,
+  addRoofOpening,
   buildingExtent,
   DEFAULT_BUILDING_ID,
   floorsOf,
@@ -24,10 +25,12 @@ import {
   removeFloor,
   removeItems,
   removeOpening,
+  removeRoofOpening,
   setBackground,
   setBackgroundCrop,
   setGhostFloor,
   setRoomEdgeCurve,
+  setRoomRoof,
   setWallCurve,
   unplaceDevice,
   updateFloor,
@@ -807,5 +810,65 @@ describe("curve handle", () => {
     expect(bowed.floors[0].walls[0].curve).toEqual(p(2, 2));
     const straight = applyCurveHandle(bowed, floorId, ref, e, p(2, 0.1), 0.2);
     expect(straight.floors[0].walls[0].curve).toBeUndefined();
+  });
+});
+
+describe("roof", () => {
+  const square = [p(0, 0), p(4, 0), p(4, 4), p(0, 4)];
+  const gable = { shape: "gable" as const, lowHeight: 2.4, highHeight: 4, ridgeAngleDeg: 0 };
+
+  it("sets, updates and clears a roof", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "Attic", square);
+    const p2 = setRoomRoof(p1, floorId, id, gable);
+    expect(p2.floors[0].rooms[0].roof).toEqual(gable);
+    const p3 = setRoomRoof(p2, floorId, id, undefined);
+    expect("roof" in p3.floors[0].rooms[0]).toBe(false);
+  });
+
+  it("adds and removes skylights only on rooms with a roof", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "Attic", square);
+    expect(addRoofOpening(p1, floorId, id, [p(1, 1), p(2, 1), p(2, 2), p(1, 2)]).id).toBeNull();
+    const p2 = setRoomRoof(p1, floorId, id, gable);
+    const { project: p3, id: sid } = addRoofOpening(p2, floorId, id, [p(1, 1), p(2, 1), p(2, 2), p(1, 2)]);
+    expect(p3.floors[0].rooms[0].roof?.openings).toEqual([{ id: sid, points: [p(1, 1), p(2, 1), p(2, 2), p(1, 2)] }]);
+    const p4 = removeRoofOpening(p3, floorId, id, sid!);
+    expect(p4.floors[0].rooms[0].roof?.openings).toEqual([]);
+  });
+
+  it("moveItems carries skylights with the room", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "Attic", square);
+    const p2 = setRoomRoof(p1, floorId, id, gable);
+    const { project: p3 } = addRoofOpening(p2, floorId, id, [p(1, 1), p(2, 1), p(2, 2), p(1, 2)]);
+    const p4 = moveItems(p3, floorId, [id], p(1, 0));
+    expect(p4.floors[0].rooms[0].roof?.openings?.[0].points[0]).toEqual(p(2, 1));
+  });
+
+  it("duplicateFloor gives copied skylights fresh ids", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "Attic", square);
+    const p2 = setRoomRoof(p1, floorId, id, gable);
+    const { project: p3, id: sid } = addRoofOpening(p2, floorId, id, [p(1, 1), p(2, 1), p(2, 2), p(1, 2)]);
+    const { project: dup, floorId: copyId } = duplicateFloor(p3, floorId);
+    const copy = dup.floors.find((f) => f.id === copyId)!.rooms[0].roof!;
+    expect(copy.shape).toBe("gable");
+    expect(copy.openings).toHaveLength(1);
+    expect(copy.openings![0].id).not.toBe(sid);
+    expect(copy.openings![0].points).toEqual([p(1, 1), p(2, 1), p(2, 2), p(1, 2)]);
+    expect(copy.openings![0].points[0]).not.toBe(p3.floors[0].rooms[0].roof!.openings![0].points[0]);
+  });
+
+  it("normalizes roofs: clamps heights, drops bad shapes and bad skylights", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "Attic", square);
+    const raw = JSON.parse(JSON.stringify(setRoomRoof(p1, floorId, id, gable)));
+    raw.floors[0].rooms[0].roof.highHeight = 1;
+    raw.floors[0].rooms[0].roof.openings = [{ id: "s", points: [p(1, 1), p(2, 1), p(2, 2)] }, { id: "bad", points: [{ x: "?" }] }];
+    const n = normalizeProject(raw);
+    expect(n.floors[0].rooms[0].roof).toEqual({ ...gable, highHeight: 2.4, openings: [{ id: "s", points: [p(1, 1), p(2, 1), p(2, 2)] }] });
+    raw.floors[0].rooms[0].roof.shape = "dome";
+    expect(normalizeProject(raw).floors[0].rooms[0].roof).toBeUndefined();
   });
 });

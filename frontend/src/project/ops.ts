@@ -14,6 +14,8 @@ import type {
   Project,
   Pt,
   RfSettings,
+  Roof,
+  RoofOpening,
   Room,
   Wall,
 } from "../types";
@@ -267,6 +269,16 @@ export function duplicateFloor(p: Project, floorId: string): { project: Project;
       id: newId(),
       points: r.points.map((pt) => ({ ...pt })),
       ...(r.curves ? { curves: r.curves.map((c) => (c ? { ...c } : null)) } : {}),
+      ...(r.roof
+        ? {
+            roof: {
+              ...r.roof,
+              ...(r.roof.openings
+                ? { openings: r.roof.openings.map((o) => ({ id: newId(), points: o.points.map((pt) => ({ ...pt })) })) }
+                : {}),
+            },
+          }
+        : {}),
     })),
     ...(src.items ? { items: src.items.map((it) => ({ ...it, id: newId() })) } : {}),
   };
@@ -446,6 +458,34 @@ export function setRoomEdgeCurve(p: Project, floorId: string, roomId: string, ed
   }));
 }
 
+export function setRoomRoof(p: Project, floorId: string, roomId: string, roof: Roof | undefined): Project {
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    rooms: f.rooms.map((r) => {
+      if (r.id !== roomId) return r;
+      if (!roof) {
+        const { roof: _drop, ...rest } = r;
+        return rest;
+      }
+      return { ...r, roof: { ...roof, highHeight: Math.max(roof.lowHeight, roof.highHeight) } };
+    }),
+  }));
+}
+
+export function addRoofOpening(p: Project, floorId: string, roomId: string, points: Pt[]): { project: Project; id: string | null } {
+  const room = getFloor(p, floorId)?.rooms.find((r) => r.id === roomId);
+  if (!room?.roof) return { project: p, id: null };
+  const opening: RoofOpening = { id: newId(), points: points.map((pt) => ({ ...pt })) };
+  const roof = { ...room.roof, openings: [...(room.roof.openings ?? []), opening] };
+  return { project: setRoomRoof(p, floorId, roomId, roof), id: opening.id };
+}
+
+export function removeRoofOpening(p: Project, floorId: string, roomId: string, openingId: string): Project {
+  const room = getFloor(p, floorId)?.rooms.find((r) => r.id === roomId);
+  if (!room?.roof) return p;
+  return setRoomRoof(p, floorId, roomId, { ...room.roof, openings: (room.roof.openings ?? []).filter((o) => o.id !== openingId) });
+}
+
 export function addItem(p: Project, floorId: string, type: ItemType, at: Pt, name: string): { project: Project; id: string } {
   const def = ITEM_CATALOG[type];
   const item: Item = { id: newId(), type, name, x: at.x, y: at.y, width: def.width, depth: def.depth, rotation: 0 };
@@ -508,6 +548,9 @@ export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt)
               points: r.points.map((pt) => add(pt, delta)),
               ...(r.labelPos ? { labelPos: add(r.labelPos, delta) } : {}),
               ...(r.curves ? { curves: r.curves.map((c) => (c ? add(c, delta) : null)) } : {}),
+              ...(r.roof?.openings
+                ? { roof: { ...r.roof, openings: r.roof.openings.map((o) => ({ ...o, points: o.points.map((pt) => add(pt, delta)) })) } }
+                : {}),
             }
           : r,
       ),
@@ -614,6 +657,29 @@ function normWall(raw: unknown): Wall | null {
   return wall;
 }
 
+function normRoof(raw: unknown): Roof | undefined {
+  const r = obj(raw);
+  if (r.shape !== "flat" && r.shape !== "shed" && r.shape !== "gable") return undefined;
+  const lowHeight = Math.max(0.5, num(r.lowHeight, DEFAULT_FLOOR_HEIGHT));
+  const roof: Roof = {
+    shape: r.shape,
+    lowHeight,
+    highHeight: Math.max(lowHeight, num(r.highHeight, lowHeight)),
+    ridgeAngleDeg: num(r.ridgeAngleDeg, 0),
+  };
+  if (Array.isArray(r.openings)) {
+    roof.openings = r.openings
+      .map((o): RoofOpening | null => {
+        const oo = obj(o);
+        const pts: unknown[] = Array.isArray(oo.points) ? oo.points : [];
+        if (pts.length < 3 || !pts.every(isPt)) return null;
+        return { id: str(oo.id, newId()), points: (pts as Pt[]).map((pt) => ({ x: pt.x, y: pt.y })) };
+      })
+      .filter((o): o is RoofOpening => !!o);
+  }
+  return roof;
+}
+
 function normRoom(raw: unknown): Room | null {
   const r = obj(raw);
   const points = Array.isArray(r.points) ? r.points.filter(isPt).map((pt) => ({ x: pt.x, y: pt.y })) : [];
@@ -624,6 +690,8 @@ function normRoom(raw: unknown): Room | null {
     const curves = r.curves.map((c) => (isPt(c) ? { x: c.x, y: c.y } : null));
     if (curves.some((c) => c)) room.curves = curves;
   }
+  const roof = normRoof(r.roof);
+  if (roof) room.roof = roof;
   return room;
 }
 

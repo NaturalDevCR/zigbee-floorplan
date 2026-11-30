@@ -37,6 +37,26 @@ export interface Opening {
   swing: "left" | "right" | "none";
 }
 
+export type RoofShape = "flat" | "shed" | "gable";
+
+/** A skylight drawn on the plan; documentation only. */
+export interface RoofOpening {
+  id: string;
+  points: Pt[];
+}
+
+/** Ceiling description for the 2D plan; never used by the RF model. */
+export interface Roof {
+  shape: RoofShape;
+  /** meters, at the eave(s) — also the flat height */
+  lowHeight: number;
+  /** meters, at the ridge / high edge */
+  highHeight: number;
+  /** direction of the ridge line, degrees, 0 = along +x */
+  ridgeAngleDeg: number;
+  openings?: RoofOpening[];
+}
+
 export interface Room {
   id: string;
   name: string;
@@ -45,6 +65,7 @@ export interface Room {
   labelPos?: Pt;
   /** curves[i] bows the edge points[i] → points[(i + 1) % n]; null = straight */
   curves?: (Pt | null)[];
+  roof?: Roof;
 }
 
 export type ItemType = "chair" | "table" | "sofa" | "bed" | "firepit" | "generic";
