@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { roofHeightAt, roofLines } from "../src/roof";
+import { flattenEdge } from "../src/geometry";
+import { rectFitsOutline, roofHeightAt, roofLines } from "../src/roof";
 
 const p = (x: number, y: number) => ({ x, y });
 const square = [p(0, 0), p(4, 0), p(4, 4), p(0, 4)];
@@ -45,5 +46,37 @@ describe("roofLines", () => {
     const l = roofLines(square, { ...base, shape: "shed" });
     expect(l.ridge).toEqual([p(0, 4), p(4, 4)]);
     expect(l.eaves).toEqual([[p(0, 0), p(4, 0)]]);
+  });
+});
+
+describe("rectFitsOutline", () => {
+  const rect = (x0: number, y0: number, x1: number, y1: number) => [p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)];
+
+  it("accepts rectangles flush against each wall of a square", () => {
+    expect(rectFitsOutline(rect(1, 0, 2, 1), square)).toBe(true);
+    expect(rectFitsOutline(rect(3, 1, 4, 2), square)).toBe(true);
+    expect(rectFitsOutline(rect(1, 3, 2, 4), square)).toBe(true);
+    expect(rectFitsOutline(rect(0, 1, 1, 2), square)).toBe(true);
+    expect(rectFitsOutline(rect(0, 0, 4, 4), square)).toBe(true);
+  });
+
+  it("rejects rectangles poking outside", () => {
+    expect(rectFitsOutline(rect(3, 3, 5, 5), square)).toBe(false);
+    expect(rectFitsOutline(rect(-1, 1, 1, 2), square)).toBe(false);
+  });
+
+  it("rejects a rectangle spanning both arms of a U-shaped room", () => {
+    const u = [p(0, 0), p(6, 0), p(6, 4), p(4, 4), p(4, 1), p(2, 1), p(2, 4), p(0, 4)];
+    expect(rectFitsOutline(rect(0.5, 2, 1.5, 3), u)).toBe(true);
+    expect(rectFitsOutline(rect(1, 2, 5, 3), u)).toBe(false);
+    expect(rectFitsOutline(rect(1, 1, 5, 4), u)).toBe(false);
+    expect(rectFitsOutline(rect(0, 0, 6, 1), u)).toBe(true);
+  });
+
+  it("rejects a rectangle overlapping an inward-bowed curved edge", () => {
+    const bowed = [...flattenEdge(p(0, 0), p(4, 0), p(2, 3)).slice(0, -1), p(4, 0), p(4, 4), p(0, 4)];
+    expect(rectFitsOutline(rect(1, 0.5, 3, 2), bowed)).toBe(false);
+    expect(rectFitsOutline(rect(0.5, 1.4, 3.5, 3), bowed)).toBe(false);
+    expect(rectFitsOutline(rect(1, 2.5, 3, 3.5), bowed)).toBe(true);
   });
 });

@@ -82,6 +82,26 @@ describe("SkylightTool", () => {
     expect(h2.state.project).toBe(bare.project);
   });
 
+  it("accepts grid-snapped rectangles flush against each wall", () => {
+    const { project, floorId, roomId } = withRoom();
+    const { host, state } = fakeHost(project, floorId, [roomId]);
+    drag(new SkylightTool(), host, p(1, 0), p(2, 1));
+    drag(new SkylightTool(), host, p(3, 1), p(4, 2));
+    drag(new SkylightTool(), host, p(2, 3), p(3, 4));
+    drag(new SkylightTool(), host, p(0, 2), p(1, 3));
+    expect(state.project.floors[0].rooms[0].roof?.openings).toHaveLength(4);
+  });
+
+  it("rejects a rectangle spanning both arms of a U-shaped room", () => {
+    const b = addBuilding(createProject(), "House");
+    const { project, floorId } = addFloor(b.project, "Ground", b.buildingId);
+    const u = [p(0, 0), p(6, 0), p(6, 4), p(4, 4), p(4, 1), p(2, 1), p(2, 4), p(0, 4)];
+    const { project: p1, id } = addRoom(project, floorId, "U", u);
+    const { host, state } = fakeHost(setRoomRoof(p1, floorId, id, gable), floorId, [id]);
+    drag(new SkylightTool(), host, p(1, 2), p(5, 3));
+    expect(state.project.floors[0].rooms[0].roof?.openings).toBeUndefined();
+  });
+
   it("Escape cancels an in-progress rectangle", () => {
     const { project, floorId, roomId } = withRoom();
     const { host, state } = fakeHost(project, floorId, [roomId]);

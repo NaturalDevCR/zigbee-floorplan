@@ -1,3 +1,4 @@
+import { distToSegment, lerp, pointInPolygon, projectOnSegment, segIntersectPoint } from "./geometry";
 import type { Pt, Roof } from "./types";
 
 const clean = (v: number) => Math.round(v * 1e9) / 1e9;
@@ -45,4 +46,26 @@ export function roofLines(outline: Pt[], roof: Roof): { ridge: [Pt, Pt]; eaves: 
     return { ridge: line(sc), eaves: [line(smin), line(smax)], low: at(umid, smin), high: at(umid, sc) };
   }
   return { ridge: line(smax), eaves: [line(smin)], low: at(umid, smin), high: at(umid, smax) };
+}
+
+const onOrInside = (pt: Pt, outline: Pt[], eps: number) =>
+  pointInPolygon(pt, outline) || outline.some((a, i) => distToSegment(pt, a, outline[(i + 1) % outline.length]) <= eps);
+
+/** True when the polygon `corners` lies inside `outline`, touching walls allowed. Each edge is
+ * split wherever it meets the outline and every piece must stay inside, so edges that cross a
+ * wall, or run across a notch while only touching its corners, are rejected. */
+export function rectFitsOutline(corners: Pt[], outline: Pt[], eps = 1e-6): boolean {
+  if (!corners.every((c) => onOrInside(c, outline, eps))) return false;
+  return corners.every((a, i) => {
+    const b = corners[(i + 1) % corners.length];
+    const ts = [0, 1];
+    outline.forEach((c, k) => {
+      const d = outline[(k + 1) % outline.length];
+      const hit = segIntersectPoint(a, b, c, d);
+      if (hit) ts.push(hit.t);
+      if (distToSegment(c, a, b) <= eps) ts.push(projectOnSegment(c, a, b).t);
+    });
+    ts.sort((x, y) => x - y);
+    return ts.every((t, k) => k === 0 || t - ts[k - 1] <= eps || onOrInside(lerp(a, b, (t + ts[k - 1]) / 2), outline, eps));
+  });
 }

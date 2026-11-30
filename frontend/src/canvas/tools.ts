@@ -37,6 +37,7 @@ import {
   updatePlacement,
   type VertexRef,
 } from "../project/ops";
+import { rectFitsOutline } from "../roof";
 import type { Floor, Item, ItemType, MaterialId, Project, Pt, Room, Wall } from "../types";
 import type { SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
@@ -820,8 +821,7 @@ export class SkylightTool implements Tool {
     this.start = this.current = null;
     host.redraw();
     if (!room || !pts) return;
-    const outline = roomPolyline(room);
-    if (!pts.every((pt) => pointInPolygon(pt, outline))) return;
+    if (!rectFitsOutline(pts, roomPolyline(room))) return;
     host.commit((p) => addRoofOpening(p, host.floor.id, room.id, pts).project);
   }
 
