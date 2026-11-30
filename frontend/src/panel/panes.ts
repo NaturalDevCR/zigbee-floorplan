@@ -1,13 +1,13 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { DEVICE_DRAG_TYPE } from "../canvas/zfp-canvas";
 import { DEVICE_PREFIX } from "../canvas/tools";
-import { dist, polygonArea, polylineLength, roomPolyline, wallPolyline } from "../geometry";
+import { dist, halfWallHeight, MIN_WALL_HEIGHT, polygonArea, polylineLength, roomPolyline, wallPolyline } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
 import { MATERIALS, SLAB_MATERIALS, WALL_MATERIALS, materialDb } from "../materials";
 import { BANDS } from "../rf/colormap";
 import type { RfResult } from "../rf/engine";
 import { txDefault } from "../rf/model";
-import { BUILDING_COLORS, floorsOf, MIN_OPENING_WIDTH, MIN_WALL_LENGTH } from "../project/ops";
+import { BUILDING_COLORS, floorsOf, MIN_OPENING_WIDTH, MIN_WALL_LENGTH, setWallHeight } from "../project/ops";
 import { getTopology } from "../topology";
 import { ITEM_CATALOG } from "../items";
 import type {
@@ -95,7 +95,7 @@ function numberField(
   label: string,
   value: number,
   onChange: (v: number) => void,
-  opts: { min?: number; max?: number; step?: number; disabled?: boolean; placeholder?: string } = {},
+  opts: { min?: number; max?: number; step?: number; disabled?: boolean; placeholder?: string; onClear?: () => void } = {},
 ): TemplateResult {
   const shown = Number.isFinite(value) ? String(value) : "";
   return html`<label class="field"
@@ -110,10 +110,12 @@ function numberField(
       ?disabled=${opts.disabled}
       @change=${(e: Event) => {
         const input = e.target as HTMLInputElement;
-        const v = parseFloat(input.value);
+        const raw = input.value.trim();
+        const v = parseFloat(raw);
         // show the model value again; the re-render replaces it if the edit was accepted
         input.value = shown;
-        if (Number.isFinite(v)) onChange(opts.min !== undefined ? Math.max(opts.min, v) : v);
+        if (raw === "" && opts.onClear) opts.onClear();
+        else if (Number.isFinite(v)) onChange(opts.min !== undefined ? Math.max(opts.min, v) : v);
       }}
   /></label>`;
 }
@@ -159,11 +161,14 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
     const mat = mats.size === 1 ? walls[0].material : "";
     const total = walls.reduce((s, w) => s + polylineLength(wallPolyline(w)), 0);
     const straight = walls.length === 1 && !walls[0].curve ? walls[0] : null;
+    const ids = walls.map((w) => w.id);
+    const heights = new Set(walls.map((w) => halfWallHeight(w, floor)));
+    const height = heights.size === 1 ? [...heights][0] : null;
     parts.push(html`<section>
       <div class="section-title">${walls.length === 1 ? t("inspector.wall") : t("inspector.walls", { n: walls.length })}</div>
       <label class="field"
         ><span>${t("inspector.material")}</span>
-        ${materialSelect(t, project.settings, mat, WALL_MATERIALS, (m) => ctx.editWalls(walls.map((w) => w.id), { material: m }), !ctx.canEdit)}
+        ${materialSelect(t, project.settings, mat, WALL_MATERIALS, (m) => ctx.editWalls(ids, { material: m }), !ctx.canEdit)}
       </label>
       ${mat ? html`<div class="material-swatch" style="--c:${MATERIALS[mat].color}">
             <span></span>${t("inspector.attenuation", { db: materialDb(project.settings, mat) })}
@@ -172,7 +177,7 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
         ${numberField(
           t("inspector.thickness"),
           thick.size === 1 ? walls[0].thickness : NaN,
-          (v) => ctx.editWalls(walls.map((w) => w.id), { thickness: v }),
+          (v) => ctx.editWalls(ids, { thickness: v }),
           { min: 0.02, step: 0.01, disabled: !ctx.canEdit, placeholder: "—" },
         )}
         ${straight
@@ -184,6 +189,18 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
             )
           : html`<label class="field"><span>${t("inspector.length")}</span><input type="text" readonly .value=${`${fmt(total)} m`} /></label>`}
       </div>
+      ${numberField(
+        t("inspector.wall_height"),
+        height ?? NaN,
+        (v) => ctx.edit((p) => setWallHeight(p, floor.id, ids, v)),
+        {
+          min: MIN_WALL_HEIGHT,
+          step: 0.1,
+          disabled: !ctx.canEdit,
+          placeholder: heights.size > 1 ? "—" : `${t("inspector.wall_full")} · ${fmt(floor.height)} m`,
+          onClear: () => ctx.edit((p) => setWallHeight(p, floor.id, ids, undefined)),
+        },
+      )}
     </section>`);
   }
   if (walls.length === 1 && (walls[0].openings?.length ?? 0) > 0) {

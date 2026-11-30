@@ -1,0 +1,95 @@
+// @vitest-environment happy-dom
+import { render } from "lit";
+import { describe, expect, it } from "vitest";
+import { translator } from "../src/i18n";
+import { renderInspector, type PaneContext } from "../src/panel/panes";
+import { addBuilding, addFloor, addWalls, createProject, setWallHeight, updateOpening } from "../src/project/ops";
+import type { Opening, Project } from "../src/types";
+
+const p = (x: number, y: number) => ({ x, y });
+
+function withWalls(n = 1) {
+  const b = addBuilding(createProject(), "House");
+  const { project, floorId } = addFloor(b.project, "Ground", b.buildingId);
+  const walls = Array.from({ length: n }, (_, i) => ({ a: p(0, i), b: p(5, i), thickness: 0.1, material: "brick" as const }));
+  const { project: p1, ids } = addWalls(project, floorId, walls);
+  return { project: p1, floorId, ids };
+}
+
+/** Renders the inspector in Spanish; `edit` applies the op and re-renders, like the panel. */
+function mount(project: Project, floorId: string, selection: string[]) {
+  const state = { project, edits: 0 };
+  const el = document.createElement("div");
+  const edit = (fn: (p: Project) => Project): void => {
+    state.project = fn(state.project);
+    state.edits++;
+    draw();
+  };
+  const draw = (): void => {
+    const ctx = {
+      t: translator("es"),
+      project: state.project,
+      floor: state.project.floors.find((f) => f.id === floorId),
+      network: null,
+      rf: null,
+      selection,
+      canEdit: true,
+      edit,
+      editWalls: () => {},
+      editOpening: (wallId: string, openingId: string, patch: Partial<Omit<Opening, "id">>) =>
+        edit((pr) => updateOpening(pr, floorId, wallId, openingId, patch)),
+      removeOpening: () => {},
+    } as unknown as PaneContext;
+    render(renderInspector(ctx), el);
+  };
+  draw();
+  return { el, state };
+}
+
+function field<T extends HTMLInputElement | HTMLSelectElement>(el: HTMLElement, label: string): T {
+  const lbl = [...el.querySelectorAll("label.field")].find((l) => l.querySelector("span")?.textContent?.trim() === label);
+  if (!lbl) throw new Error(`no field "${label}"`);
+  return lbl.querySelector("input, select") as T;
+}
+
+function change(input: HTMLInputElement | HTMLSelectElement, value: string) {
+  input.value = value;
+  input.dispatchEvent(new Event("change"));
+}
+
+describe("inspector: wall height", () => {
+  it("shows full walls as empty with the floor height as placeholder", () => {
+    const { project, floorId, ids } = withWalls();
+    const { el } = mount(project, floorId, ids);
+    const input = field<HTMLInputElement>(el, "Altura (m)");
+    expect(input.value).toBe("");
+    expect(input.placeholder).toBe("completa · 2.7 m");
+  });
+
+  it("sets the height of every selected wall in one edit", () => {
+    const { project, floorId, ids } = withWalls(2);
+    const { el, state } = mount(project, floorId, ids);
+    change(field(el, "Altura (m)"), "1.1");
+    expect(state.edits).toBe(1);
+    expect(state.project.floors[0].walls.map((w) => w.height)).toEqual([1.1, 1.1]);
+    expect(field<HTMLInputElement>(el, "Altura (m)").value).toBe("1.1");
+  });
+
+  it("shows mixed heights as —", () => {
+    const { project, floorId, ids } = withWalls(2);
+    const mixed = setWallHeight(setWallHeight(project, floorId, [ids[0]], 1), floorId, [ids[1]], 1.5);
+    const { el } = mount(mixed, floorId, ids);
+    const input = field<HTMLInputElement>(el, "Altura (m)");
+    expect(input.value).toBe("");
+    expect(input.placeholder).toBe("—");
+  });
+
+  it("clearing the field restores full height", () => {
+    const { project, floorId, ids } = withWalls(2);
+    const half = setWallHeight(project, floorId, ids, 1);
+    const { el, state } = mount(half, floorId, ids);
+    change(field(el, "Altura (m)"), "");
+    expect(state.edits).toBe(1);
+    expect(state.project.floors[0].walls.every((w) => !("height" in w))).toBe(true);
+  });
+});
