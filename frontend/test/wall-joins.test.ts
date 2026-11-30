@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cachedWallOutlines, outlinePath, wallOutlines } from "../src/wall-joins";
+import { cachedWallOutlines, outlinePath, wallBodyClass, wallCenterPath, wallOutlines } from "../src/wall-joins";
 import type { Opening, Pt, Wall } from "../src/types";
 
 const p = (x: number, y: number): Pt => ({ x, y });
@@ -176,5 +176,16 @@ describe("outlinePath", () => {
       "M0 0 L1 0 L1 1 Z M2 0 L3 0 L3 1 Z",
     );
     expect(outlinePath([])).toBe("");
+  });
+});
+
+describe("wall render helpers", () => {
+  it("wallCenterPath follows a straight or curved centerline", () => {
+    expect(wallCenterPath(wall("w", p(0, 0), p(4, 0.5)))).toBe("M0 0 L4 0.5");
+    expect(wallCenterPath(wall("c", p(0, 0), p(4, 0), 0.2, { curve: p(2, 2) }))).toBe("M0 0 Q2 2 4 0");
+  });
+
+  it("wallBodyClass marks every wall body", () => {
+    expect(wallBodyClass(wall("w", p(0, 0), p(4, 0)))).toBe("wall-body");
   });
 });

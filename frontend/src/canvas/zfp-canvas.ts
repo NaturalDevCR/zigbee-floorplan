@@ -12,7 +12,6 @@ import {
   roomPolyline,
   unionBBox,
   wallPolyline,
-  wallSegmentsExcludingOpenings,
 } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
 import { ITEM_CATALOG, itemCorners, itemRotateHandle } from "../items";
@@ -32,6 +31,7 @@ import {
   visibleLinks,
 } from "../ui/device-style";
 import { getTopology, isRoute } from "../topology";
+import { cachedWallOutlines, outlinePath, wallBodyClass, wallCenterPath } from "../wall-joins";
 import { mdiBatteryAlertVariantOutline, mdiHelpCircleOutline, mdiPlus } from "../ui/icons";
 import { tokens } from "../ui/styles";
 import { gridPoint, gridSteps, snapContextFor, snapPoint, type SnapOptions, type SnapResult } from "./snapping";
@@ -1164,6 +1164,7 @@ export class ZfpCanvas extends LitElement {
   private renderWalls(f: Floor) {
     const sel = new Set(this.selection);
     const px = 1 / this._vp.scale;
+    const outlines = cachedWallOutlines(f.walls);
     return svg`
       ${repeat(
         f.walls.filter((w) => sel.has(w.id)),
@@ -1175,30 +1176,26 @@ export class ZfpCanvas extends LitElement {
       )}
       ${repeat(f.walls, (w) => w.id, (w) => {
         const m = MATERIALS[w.material];
-        const glass = m.pattern === "glass";
-        if (w.curve) {
-          const d = wallPath(w);
-          return svg`<path class="wall" d=${d} fill="none" stroke=${m.color} stroke-width=${Math.max(w.thickness, 2 * px)}></path>
-            ${glass
-              ? svg`<path class="wall-glass" d=${d} fill="none" stroke-width=${Math.max(w.thickness * 0.3, px)}></path>`
-              : m.pattern === "dense"
-                ? svg`<path class="wall-core" d=${d} fill="none" stroke-width=${Math.max(w.thickness * 0.25, px)}
-                    stroke-dasharray=${`${4 * px} ${3 * px}`}></path>`
-                : nothing}`;
-        }
-        const width = Math.max(w.thickness, 2 * px);
-        // butt caps: each piece ends exactly at its wall end / door jamb, so drawn length = measured length
-        const body = wallSegmentsExcludingOpenings(w).map((seg) => svg`<line class="wall" x1=${seg.a.x} y1=${seg.a.y}
-            x2=${seg.b.x} y2=${seg.b.y} stroke=${m.color} stroke-width=${width}></line>
-          ${glass
-            ? svg`<line class="wall-glass" x1=${seg.a.x} y1=${seg.a.y} x2=${seg.b.x} y2=${seg.b.y}
-                stroke-width=${Math.max(w.thickness * 0.3, px)}></line>`
-            : m.pattern === "dense"
-              ? svg`<line class="wall-core" x1=${seg.a.x} y1=${seg.a.y} x2=${seg.b.x} y2=${seg.b.y}
-                  stroke-width=${Math.max(w.thickness * 0.25, px)} stroke-dasharray=${`${4 * px} ${3 * px}`}></line>`
-              : nothing}`);
-        const doors = (w.openings ?? []).map((o) => this.renderOpening(w, o, px));
-        return svg`${body}${doors}`;
+        const d = outlinePath(outlines.get(w.id) ?? []);
+        // keep today's 2 px on-screen minimum: a thinner wall gets a hairline in its own color
+        const thin = w.thickness < 2 * px;
+        const center = wallCenterPath(w);
+        const overlay = m.pattern === "glass"
+          ? svg`<path class="wall-glass" d=${center} fill="none" stroke-width=${Math.max(w.thickness * 0.3, px)}></path>`
+          : m.pattern === "dense"
+            ? svg`<path class="wall-core" d=${center} fill="none" stroke-width=${Math.max(w.thickness * 0.25, px)}
+                stroke-dasharray=${`${4 * px} ${3 * px}`}></path>`
+            : null;
+        const clip = `zfp-wall-clip-${f.id}-${w.id}`;
+        return svg`<g class=${wallBodyClass(w)}>
+            <path class="wall" d=${d} fill=${m.color}
+              stroke=${thin ? m.color : "none"} stroke-width=${thin ? 2 * px - w.thickness : 0}></path>
+            ${overlay
+              ? svg`<defs><clipPath id=${clip}><path d=${d}></path></clipPath></defs>
+                <g clip-path=${`url(#${clip})`}>${overlay}</g>`
+              : nothing}
+          </g>
+          ${(w.openings ?? []).map((o) => this.renderOpening(w, o, px))}`;
       })}`;
   }
 
@@ -1659,7 +1656,7 @@ export class ZfpCanvas extends LitElement {
         stroke-width: 1.25;
       }
       .wall {
-        stroke-linecap: butt;
+        stroke-linejoin: miter;
       }
       .wall-sel {
         stroke: var(--zfp-accent);

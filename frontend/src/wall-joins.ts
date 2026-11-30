@@ -234,3 +234,15 @@ export function outlinePath(pieces: Pt[][]): string {
     .map((poly) => `${poly.map((p, i) => `${i ? "L" : "M"}${p.x} ${p.y}`).join(" ")} Z`)
     .join(" ");
 }
+
+/** Centerline path data, for overlays drawn along the wall (clipped to its outline). */
+export function wallCenterPath(w: Wall): string {
+  return w.curve
+    ? `M${w.a.x} ${w.a.y} Q${w.curve.x} ${w.curve.y} ${w.b.x} ${w.b.y}`
+    : `M${w.a.x} ${w.a.y} L${w.b.x} ${w.b.y}`;
+}
+
+/** Classes on a wall's body group (fill + pattern overlays, not doors); per-wall styles hang off this. */
+export function wallBodyClass(_w: Wall): string {
+  return "wall-body";
+}
