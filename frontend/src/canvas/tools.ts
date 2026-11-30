@@ -1,6 +1,7 @@
 import { nothing, svg, type SVGTemplateResult } from "lit";
 import {
   add,
+  bboxCenter,
   clampWallHeight,
   controlFromMidpoint,
   curveMidpoint,
@@ -15,6 +16,7 @@ import {
   roomPolyline,
   sub,
   wallPolyline,
+  type BBox,
 } from "../geometry";
 import { ITEM_CATALOG, itemCorners } from "../items";
 import {
@@ -34,20 +36,21 @@ import {
   newId,
   placeDevice,
   removeItems,
+  rotateSelection,
+  selectionBounds,
   setBackgroundCrop,
   setRoomEdgeCurve,
   setRoomRoof,
   setWallCurve,
   splitSelection,
   unplaceDevice,
-  updateItem,
   updateOpening,
   updatePlacement,
   type VertexRef,
 } from "../project/ops";
 import { rectFitsOutline } from "../roof";
 import { DEFAULT_TEXT_SIZE, textLabelCorners, textLabelShown } from "../text-labels";
-import type { Floor, Item, ItemType, MaterialId, Project, Pt, Room, TextLabel, Wall } from "../types";
+import type { Floor, ItemType, MaterialId, Project, Pt, Room, TextLabel, Wall } from "../types";
 import type { SnapOptions, SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
 
@@ -79,7 +82,7 @@ export type Hit =
   | { kind: "label"; roomId: string }
   | { kind: "item"; id: string }
   | { kind: "text"; id: string }
-  | { kind: "rotate"; id: string }
+  | { kind: "selrotate" }
   | { kind: "ridge"; roomId: string }
   | { kind: "building"; id: string; label: boolean };
 
@@ -225,13 +228,6 @@ function openingOffset(floor: Floor, wallId: string, openingId: string, world: P
   return Math.min(hi, Math.max(lo, projectOnSegment(world, wall.a, wall.b).t));
 }
 
-/** Rotation (degrees, clockwise, 0 = handle straight up) that points an item's top at `world`; Shift-free drags snap to 15°. */
-function rotationToward(item: Item, world: Pt, free: boolean): number {
-  const deg = (Math.atan2(world.x - item.x, -(world.y - item.y)) * 180) / Math.PI;
-  const snapped = free ? deg : Math.round(deg / 15) * 15;
-  return ((snapped % 360) + 360) % 360;
-}
-
 /** Endpoints and current control point of the edge a curve handle belongs to. */
 export function curveEdge(floor: Floor, ref: CurveRef): { a: Pt; b: Pt; control: Pt | null } | null {
   if (ref.kind === "wall") {
@@ -304,6 +300,26 @@ function aimRidge(p: Project, floor: Floor, roomId: string, world: Pt, free: boo
   return setRoomRoof(p, floor.id, roomId, { ...room.roof, ridgeAngleDeg: ridgeAngleToward(room, world, free) });
 }
 
+/** Screen px between the selection's bounding box and its rotate knob. */
+export const ROTATE_HANDLE_PX = 28;
+
+/** Screen positions of the selection rotate handle: `base` at the box's top-center, `knob` above it. */
+export function selectionRotateHandle(box: BBox, toScreen: (p: Pt) => Pt): { base: Pt; knob: Pt } {
+  const base = toScreen({ x: (box.minX + box.maxX) / 2, y: box.minY });
+  return { base, knob: { x: base.x, y: base.y - ROTATE_HANDLE_PX } };
+}
+
+/** Direction from `center` to `p`, degrees clockwise on screen (y down), 0 = +x. */
+export const pointerAngle = (center: Pt, p: Pt): number => (Math.atan2(p.y - center.y, p.x - center.x) * 180) / Math.PI;
+
+/** Degrees the pointer has turned around `center` since it pressed at angle `from`, wrapped to
+ * (-180, 180] and snapped to 15° unless `free`. */
+export function turnAngle(center: Pt, from: number, world: Pt, free: boolean): number {
+  const raw = pointerAngle(center, world) - from;
+  const wrapped = raw - 360 * Math.ceil((raw - 180) / 360);
+  return free ? wrapped : Math.round(wrapped / 15) * 15;
+}
+
 // ---------- select ----------
 
 type Drag =
@@ -312,7 +328,7 @@ type Drag =
   | { kind: "device"; ieee: string; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "label"; roomId: string; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "opening"; wallId: string; openingId: string; startScreen: Pt; moved: boolean }
-  | { kind: "rotate"; id: string; startScreen: Pt; moved: boolean }
+  | { kind: "rotate"; ids: string[]; center: Pt; from: number; deg: number; current: Pt; startScreen: Pt; moved: boolean }
   | { kind: "curve"; ref: CurveRef; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "ridge"; roomId: string; startScreen: Pt; moved: boolean }
   | { kind: "marquee"; start: Pt; startScreen: Pt; current: Pt; additive: boolean };
@@ -349,6 +365,13 @@ export class SelectTool implements Tool {
     const screen = { x: ev.clientX, y: ev.clientY };
     const sel = host.selection;
 
+    if (hit?.kind === "selrotate") {
+      const box = selectionBounds(host.project, host.floor, sel);
+      if (!box) return;
+      const center = bboxCenter(box);
+      this.drag = { kind: "rotate", ids: sel, center, from: pointerAngle(center, world), deg: 0, current: world, startScreen: screen, moved: false };
+      return;
+    }
     if (hit?.kind === "vertex") {
       this.drag = { kind: "vertex", ref: hit.ref, start: hit.pt, startScreen: screen, moved: false };
       return;
@@ -361,10 +384,6 @@ export class SelectTool implements Tool {
     }
     if (hit?.kind === "ridge") {
       this.drag = { kind: "ridge", roomId: hit.roomId, startScreen: screen, moved: false };
-      return;
-    }
-    if (hit?.kind === "rotate") {
-      this.drag = { kind: "rotate", id: hit.id, startScreen: screen, moved: false };
       return;
     }
     if (hit?.kind === "opening") {
@@ -436,8 +455,9 @@ export class SelectTool implements Tool {
       const offset = openingOffset(host.floor, d.wallId, d.openingId, world);
       if (offset !== null) host.setPreview(updateOpening(host.project, host.floor.id, d.wallId, d.openingId, { offset }));
     } else if (d.kind === "rotate") {
-      const it = host.floor.items?.find((x) => x.id === d.id);
-      if (it) host.setPreview(updateItem(host.project, host.floor.id, d.id, { rotation: rotationToward(it, world, ev.shiftKey) }));
+      d.current = world;
+      d.deg = turnAngle(d.center, d.from, world, ev.shiftKey);
+      host.setPreview(rotateSelection(host.project, host.floor.id, d.ids, d.center, d.deg));
     } else if (d.kind === "curve") {
       const e = curveEdge(host.floor, d.ref);
       if (e) host.setPreview(applyCurveHandle(host.project, host.floor.id, d.ref, e, add(world, d.offset), 8 / host.vp.scale));
@@ -479,8 +499,8 @@ export class SelectTool implements Tool {
       return;
     }
     if (d.kind === "rotate") {
-      const it = host.floor.items?.find((x) => x.id === d.id);
-      if (it) host.commit((p) => updateItem(p, host.floor.id, d.id, { rotation: rotationToward(it, world, ev.shiftKey) }));
+      const deg = turnAngle(d.center, d.from, world, ev.shiftKey);
+      if (deg) host.commit((p) => rotateSelection(p, host.floor.id, d.ids, d.center, deg));
       return;
     }
     if (d.kind === "label") {
@@ -577,6 +597,13 @@ export class SelectTool implements Tool {
       const b = host.toScreen(d.current);
       return svg`<rect class="marquee" x=${Math.min(a.x, b.x)} y=${Math.min(a.y, b.y)}
         width=${Math.abs(a.x - b.x)} height=${Math.abs(a.y - b.y)}></rect>`;
+    }
+    if (d?.kind === "rotate" && d.moved) {
+      const c = host.toScreen(d.center);
+      const m = host.toScreen(d.current);
+      return svg`<line class="rubber" x1=${c.x} y1=${c.y} x2=${m.x} y2=${m.y}></line>
+        <circle class="chain-pt" cx=${c.x} cy=${c.y} r="4"></circle>
+        ${dimLabel(host, d.current, d.current, `${Math.round(d.deg * 10) / 10}°`)}`;
     }
     if (d?.kind === "vertex") return snapMarker(host, this.snap, true);
     return nothing;

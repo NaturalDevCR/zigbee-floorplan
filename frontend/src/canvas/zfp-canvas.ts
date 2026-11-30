@@ -16,12 +16,12 @@ import {
   wallPolyline,
 } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
-import { ITEM_CATALOG, itemCorners, itemRotateHandle } from "../items";
+import { ITEM_CATALOG, itemCorners } from "../items";
 import { textLabelAt, textLabelCorners, textLabelShown, textLabelWidth } from "../text-labels";
 import { MATERIALS } from "../materials";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
-import { buildingExtent, floorsOf, moveRoomLabel, updateBuilding } from "../project/ops";
+import { buildingExtent, floorsOf, moveRoomLabel, rotatableSelection, selectionBounds, updateBuilding } from "../project/ops";
 import { roofLines } from "../roof";
 import type { Building, Floor, ItemType, MaterialId, NetworkState, Opening, Project, Pt, Room, Wall, ZDevice, ZLink } from "../types";
 import {
@@ -45,6 +45,7 @@ import {
   DEVICE_PREFIX,
   placeAt,
   ridgeHandle,
+  selectionRotateHandle,
   shapeEditTarget,
   type CurveRef,
   type Hit,
@@ -642,6 +643,8 @@ export class ZfpCanvas extends LitElement {
   private hitTest(ev: { clientX: number; clientY: number }, includeGeometry = this.editable): Hit | null {
     const s = this.eventPoint(ev);
     const w = toWorld(this._vp, s);
+    const knob = includeGeometry ? this.rotateKnob() : null;
+    if (knob && dist(knob.knob, s) <= 8) return { kind: "selrotate" };
     let best: { ieee: string; d: number } | null = null;
     for (const [ieee, { pt }] of this.viewPositions()) {
       const d = dist(toScreen(this._vp, pt), s);
@@ -693,10 +696,6 @@ export class ZfpCanvas extends LitElement {
     for (const room of this.ridgeRooms(f)) {
       const h = ridgeHandle(room, this._vp.scale);
       if (h && dist(toScreen(this._vp, h), s) <= handleTol) return { kind: "ridge", roomId: room.id };
-    }
-    for (const it of f.items ?? []) {
-      if (!this.selection.includes(it.id)) continue;
-      if (dist(toScreen(this._vp, itemRotateHandle(it, this._vp.scale)), s) <= handleTol) return { kind: "rotate", id: it.id };
     }
     if (this.doorHandlesShown) {
       for (const wall of f.walls) {
@@ -1281,6 +1280,14 @@ export class ZfpCanvas extends LitElement {
     return this.editable && this.tool === "select" && !this.site && !this.placing;
   }
 
+  /** Screen geometry of the selection's rotate handle, or null when it isn't shown. */
+  private rotateKnob(): { base: Pt; knob: Pt } | null {
+    const f = this.floor;
+    if (!f || !this.doorHandlesShown || !rotatableSelection(this.shown, f, this.selection)) return null;
+    const box = selectionBounds(this.shown, f, this.selection);
+    return box ? selectionRotateHandle(box, (p) => toScreen(this._vp, p)) : null;
+  }
+
   /** ◆ curve handles: every edge of the lone selected room, or the lone selected wall unless it has doors. */
   private selectedCurveRefs(f: Floor): CurveRef[] {
     const shape = shapeEditTarget(f, this.selection);
@@ -1309,14 +1316,11 @@ export class ZfpCanvas extends LitElement {
       const s = toScreen(this._vp, p);
       return svg`<rect class="handle" x=${s.x - 5} y=${s.y - 5} width="10" height="10" rx="2"></rect>`;
     });
-    const grips = (f.items ?? [])
-      .filter((it) => this.selection.includes(it.id))
-      .map((it) => {
-        const top = toScreen(this._vp, itemRotateHandle(it, this._vp.scale));
-        const edge = toScreen(this._vp, itemRotateHandle(it, Infinity));
-        return svg`<line class="rotate-stem" x1=${edge.x} y1=${edge.y} x2=${top.x} y2=${top.y}></line>
-          <circle class="handle rotate" cx=${top.x} cy=${top.y} r="6"></circle>`;
-      });
+    const knob = this.rotateKnob();
+    const rotate = knob
+      ? svg`<line class="rotate-stem" x1=${knob.base.x} y1=${knob.base.y} x2=${knob.knob.x} y2=${knob.knob.y}></line>
+          <circle class="handle rotate" cx=${knob.knob.x} cy=${knob.knob.y} r="7"></circle>`
+      : nothing;
     const diamonds = this.selectedCurveRefs(f).map((ref) => {
       const e = curveEdge(f, ref);
       if (!e) return nothing;
@@ -1332,7 +1336,7 @@ export class ZfpCanvas extends LitElement {
       return svg`<line class="ridge-stem" x1=${b.x} y1=${b.y} x2=${s.x} y2=${s.y}></line>
         <circle class="handle ridge" cx=${s.x} cy=${s.y} r="6"></circle>`;
     });
-    return svg`${doors}${diamonds}${vertexHandles}${grips}${ridges}`;
+    return svg`${doors}${diamonds}${vertexHandles}${rotate}${ridges}`;
   }
 
   private renderLinks(devices: Map<string, ZDevice>) {

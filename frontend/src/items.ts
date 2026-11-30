@@ -36,10 +36,3 @@ export function itemCorners(item: Item): Pt[] {
     [-hw, hd],
   ].map(([lx, ly]) => ({ x: item.x + lx * cos - ly * sin, y: item.y + lx * sin + ly * cos }));
 }
-
-/** World position of the rotate grip: 22 screen px past the item's top edge. */
-export function itemRotateHandle(item: Item, scale: number): Pt {
-  const r = (item.rotation * Math.PI) / 180;
-  const d = item.depth / 2 + 22 / scale;
-  return { x: item.x + d * Math.sin(r), y: item.y - d * Math.cos(r) };
-}

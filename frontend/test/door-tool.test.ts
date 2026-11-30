@@ -181,19 +181,6 @@ describe("furniture items", () => {
     tool.up(ev(p(3, 3)), host);
     expect(state.project.floors[0].items![0]).toMatchObject({ x: 3, y: 3 });
   });
-
-  it("SelectTool rotate grip snaps to 15 degrees", () => {
-    const { project, floorId } = withWall();
-    const { project: p1, id } = addItem(project, floorId, "chair", p(2, 2), "Chair");
-    const { host, state } = fakeHost(p1, floorId, { kind: "rotate", id });
-    const tool = new SelectTool();
-    tool.down(ev(p(2, 1)), host);
-    tool.move(ev(p(3, 2.1)), host);
-    expect(state.preview?.floors[0].items![0].rotation).toBe(90);
-    tool.up(ev(p(3, 2.1)), host);
-    expect(state.project.floors[0].items![0].rotation).toBe(90);
-    expect(state.preview).toBeNull();
-  });
 });
 
 describe("SelectTool curve handle", () => {
