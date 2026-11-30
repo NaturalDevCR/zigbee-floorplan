@@ -11,6 +11,7 @@ import {
   roomLabelAnchor,
   roomPolyline,
   unionBBox,
+  wallPolyline,
   wallSegmentsExcludingOpenings,
 } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
@@ -19,7 +20,7 @@ import { MATERIALS } from "../materials";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
 import { buildingExtent, floorsOf, moveRoomLabel, updateBuilding } from "../project/ops";
-import type { Building, Floor, ItemType, MaterialId, NetworkState, Opening, Project, Pt, Wall, ZDevice, ZLink } from "../types";
+import type { Building, Floor, ItemType, MaterialId, NetworkState, Opening, Project, Pt, Room, Wall, ZDevice, ZLink } from "../types";
 import {
   deviceHealth,
   HEALTH_COLOR,
@@ -43,6 +44,19 @@ import {
   type ToolId,
 } from "./tools";
 import { fitViewport, toScreen, toWorld, zoomAt, type Viewport } from "./viewport";
+
+const roomPath = (r: Room): string => {
+  const n = r.points.length;
+  let d = `M${r.points[0].x} ${r.points[0].y}`;
+  for (let i = 0; i < n; i++) {
+    const b = r.points[(i + 1) % n];
+    const c = r.curves?.[i];
+    d += c ? ` Q${c.x} ${c.y} ${b.x} ${b.y}` : ` L${b.x} ${b.y}`;
+  }
+  return `${d} Z`;
+};
+
+const wallPath = (w: Wall): string => `M${w.a.x} ${w.a.y} Q${w.curve!.x} ${w.curve!.y} ${w.b.x} ${w.b.y}`;
 
 export interface Layers {
   heatmap: boolean;
@@ -570,7 +584,7 @@ export class ZfpCanvas extends LitElement {
     return snapPoint(raw, {
       grid: this.gridSize,
       vertices: opts.gridOnly ? [] : vertices,
-      walls: opts.gridOnly ? [] : (f?.walls ?? []),
+      walls: opts.gridOnly ? [] : (f?.walls.filter((w) => !w.curve) ?? []),
       tolerance: SNAP_PX / this._vp.scale,
       anchor: opts.anchor ?? null,
       angleStep: 15,
@@ -652,7 +666,9 @@ export class ZfpCanvas extends LitElement {
     }
     let wallHit: { id: string; d: number } | null = null;
     for (const wall of f.walls) {
-      const d = distToSegment(w, wall.a, wall.b);
+      const pts = wallPolyline(wall);
+      let d = Infinity;
+      for (let i = 0; i < pts.length - 1; i++) d = Math.min(d, distToSegment(w, pts[i], pts[i + 1]));
       const tol = wall.thickness / 2 + HIT_PAD_PX / this._vp.scale;
       if (d <= tol && (!wallHit || d < wallHit.d)) wallHit = { id: wall.id, d };
     }
@@ -1022,8 +1038,10 @@ export class ZfpCanvas extends LitElement {
     return repeat(
       f.rooms,
       (r) => r.id,
-      (r) => svg`<polygon class="room ${this.selection.includes(r.id) ? "selected" : ""}"
-        points=${r.points.map((p) => `${p.x},${p.y}`).join(" ")}></polygon>`,
+      (r) => r.curves
+        ? svg`<path class="room ${this.selection.includes(r.id) ? "selected" : ""}" d=${roomPath(r)}></path>`
+        : svg`<polygon class="room ${this.selection.includes(r.id) ? "selected" : ""}"
+            points=${r.points.map((p) => `${p.x},${p.y}`).join(" ")}></polygon>`,
     );
   }
 
@@ -1048,10 +1066,12 @@ export class ZfpCanvas extends LitElement {
     const g = this.layers.ghost ? this.ghostLayer() : null;
     if (!g) return nothing;
     return svg`<g class="ghost-floor" transform="translate(${g.dx} ${g.dy})">
-      ${repeat(g.floor.rooms, (r) => r.id, (r) => svg`<polygon class="ghost-room"
-        points=${r.points.map((p) => `${p.x},${p.y}`).join(" ")}></polygon>`)}
-      ${repeat(g.floor.walls, (w) => w.id, (w) => svg`<line class="ghost-wall"
-        x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}></line>`)}
+      ${repeat(g.floor.rooms, (r) => r.id, (r) => r.curves
+        ? svg`<path class="ghost-room" d=${roomPath(r)}></path>`
+        : svg`<polygon class="ghost-room" points=${r.points.map((p) => `${p.x},${p.y}`).join(" ")}></polygon>`)}
+      ${repeat(g.floor.walls, (w) => w.id, (w) => w.curve
+        ? svg`<path class="ghost-wall" d=${wallPath(w)}></path>`
+        : svg`<line class="ghost-wall" x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}></line>`)}
     </g>`;
   }
 
@@ -1062,12 +1082,24 @@ export class ZfpCanvas extends LitElement {
       ${repeat(
         f.walls.filter((w) => sel.has(w.id)),
         (w) => `sel-${w.id}`,
-        (w) => svg`<line class="wall-sel" x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}
-          stroke-width=${w.thickness + 6 * px}></line>`,
+        (w) => w.curve
+          ? svg`<path class="wall-sel" d=${wallPath(w)} fill="none" stroke-width=${w.thickness + 6 * px}></path>`
+          : svg`<line class="wall-sel" x1=${w.a.x} y1=${w.a.y} x2=${w.b.x} y2=${w.b.y}
+              stroke-width=${w.thickness + 6 * px}></line>`,
       )}
       ${repeat(f.walls, (w) => w.id, (w) => {
         const m = MATERIALS[w.material];
         const glass = m.pattern === "glass";
+        if (w.curve) {
+          const d = wallPath(w);
+          return svg`<path class="wall" d=${d} fill="none" stroke=${m.color} stroke-width=${Math.max(w.thickness, 2 * px)}></path>
+            ${glass
+              ? svg`<path class="wall-glass" d=${d} fill="none" stroke-width=${Math.max(w.thickness * 0.3, px)}></path>`
+              : m.pattern === "dense"
+                ? svg`<path class="wall-core" d=${d} fill="none" stroke-width=${Math.max(w.thickness * 0.25, px)}
+                    stroke-dasharray=${`${4 * px} ${3 * px}`}></path>`
+                : nothing}`;
+        }
         const width = Math.max(w.thickness, 2 * px);
         const body = wallSegmentsExcludingOpenings(w).map((seg) => {
           // square caps overhang by half the width: pull door-jamb ends back so the gap stays clear

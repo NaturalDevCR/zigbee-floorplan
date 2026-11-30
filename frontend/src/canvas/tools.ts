@@ -607,6 +607,7 @@ export class DoorTool implements Tool {
   private nearestWall(host: ToolHost, world: Pt): { wall: Wall; offset: number } | null {
     let best: { wall: Wall; offset: number; d: number } | null = null;
     for (const wall of host.floor.walls) {
+      if (wall.curve) continue;
       const proj = projectOnSegment(world, wall.a, wall.b);
       const d = dist(proj, world);
       const tol = wall.thickness / 2 + 10 / host.vp.scale;

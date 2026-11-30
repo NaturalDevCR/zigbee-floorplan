@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DoorTool, ItemTool, SelectTool, type Hit, type ToolHost } from "../src/canvas/tools";
-import { addBuilding, addFloor, addItem, addOpening, addWalls, createProject } from "../src/project/ops";
+import { addBuilding, addFloor, addItem, addOpening, addWalls, createProject, setWallCurve } from "../src/project/ops";
 import type { Project, Pt } from "../src/types";
 
 const p = (x: number, y: number) => ({ x, y });
@@ -73,6 +73,14 @@ describe("DoorTool", () => {
     new DoorTool().down(ev(p(0.1, 0)), host);
     const o = state.project.floors[0].walls[0].openings![0];
     expect(o.offset).toBeCloseTo(0.45 / 5);
+  });
+
+  it("skips curved walls", () => {
+    const { project, floorId, wallId } = withWall();
+    const { host, state } = fakeHost(setWallCurve(project, floorId, wallId, p(2.5, 2)), floorId);
+    new DoorTool().down(ev(p(2.5, 0.05)), host);
+    expect(state.project.floors[0].walls[0].openings).toBeUndefined();
+    expect(state.commits).toBe(0);
   });
 
   it("ignores clicks away from any wall", () => {
