@@ -78,18 +78,22 @@ function numberField(
   onChange: (v: number) => void,
   opts: { min?: number; max?: number; step?: number; disabled?: boolean; placeholder?: string } = {},
 ): TemplateResult {
+  const shown = Number.isFinite(value) ? String(value) : "";
   return html`<label class="field"
     ><span>${label}</span>
     <input
       type="number"
-      .value=${Number.isFinite(value) ? String(value) : ""}
+      .value=${shown}
       placeholder=${opts.placeholder ?? nothing}
       min=${opts.min ?? nothing}
       max=${opts.max ?? nothing}
       step=${opts.step ?? "any"}
       ?disabled=${opts.disabled}
       @change=${(e: Event) => {
-        const v = parseFloat((e.target as HTMLInputElement).value);
+        const input = e.target as HTMLInputElement;
+        const v = parseFloat(input.value);
+        // show the model value again; the re-render replaces it if the edit was accepted
+        input.value = shown;
         if (Number.isFinite(v)) onChange(opts.min !== undefined ? Math.max(opts.min, v) : v);
       }}
   /></label>`;
