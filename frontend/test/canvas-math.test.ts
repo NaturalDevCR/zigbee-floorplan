@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gridPoint, readSnapPrefs, snapContextFor, snapPoint, type SnapContext } from "../src/canvas/snapping";
+import { gridPoint, gridSteps, readSnapPrefs, snapContextFor, snapPoint, type SnapContext } from "../src/canvas/snapping";
 import { fitViewport, toScreen, toWorld, zoomAt } from "../src/canvas/viewport";
 import { addBuilding, addFloor, addRoom, addWalls, createProject, setWallCurve } from "../src/project/ops";
 import type { Pt, Wall } from "../src/types";
@@ -202,5 +202,36 @@ describe("readSnapPrefs", () => {
     expect(readSnapPrefs(null)).toEqual({ snapGrid: true, snapObjects: true });
     expect(readSnapPrefs("x")).toEqual({ snapGrid: true, snapObjects: true });
     expect(readSnapPrefs([false, false])).toEqual({ snapGrid: true, snapObjects: true });
+  });
+});
+
+describe("gridSteps", () => {
+  it("draws minor lines at the snap step when it is at least 6 px", () => {
+    expect(gridSteps(0.25, 40)).toEqual({ minor: 0.25, major: 1 });
+    expect(gridSteps(0.05, 120)).toEqual({ minor: 0.05, major: 1 });
+  });
+
+  it("falls back to the next legible multiple of the snap step", () => {
+    expect(gridSteps(0.25, 20)).toEqual({ minor: 0.5, major: 1 });
+    expect(gridSteps(0.1, 40)).toEqual({ minor: 0.2, major: 1 });
+    expect(gridSteps(0.1, 25)).toEqual({ minor: 0.5, major: 1 });
+    expect(gridSteps(0.05, 100)).toEqual({ minor: 0.1, major: 1 });
+    expect(gridSteps(0.25, 4)).toEqual({ minor: 2, major: 10 });
+  });
+
+  it("always uses whole multiples of the snap step", () => {
+    for (const snap of [0.05, 0.1, 0.25, 0.5]) {
+      for (const scale of [4, 6, 9, 13, 20, 33, 50, 80, 150, 400, 800]) {
+        const { minor, major } = gridSteps(snap, scale);
+        expect(Math.abs(minor / snap - Math.round(minor / snap))).toBeLessThan(1e-6);
+        expect(Math.abs(major / minor - Math.round(major / minor))).toBeLessThan(1e-6);
+        expect(minor >= snap).toBe(true);
+      }
+    }
+  });
+
+  it("survives an invalid snap step", () => {
+    expect(gridSteps(0, 40).minor).toBeGreaterThan(0);
+    expect(gridSteps(Number.NaN, 40).minor).toBeGreaterThan(0);
   });
 });

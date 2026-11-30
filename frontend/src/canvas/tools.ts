@@ -114,18 +114,35 @@ const fmtM = (v: number) => `${v.toFixed(v < 10 ? 2 : 1)} m`;
 
 // ---------- overlay helpers ----------
 
-export function snapMarker(host: ToolHost, snap: SnapResult | null): SVGTemplateResult | typeof nothing {
+const trimCoord = (v: number) => String(Math.round(v * 100) / 100 + 0);
+
+/** "x, y" in meters, two decimals at most (trailing zeros trimmed). */
+export const fmtCoord = (pt: Pt): string => `${trimCoord(pt.x)}, ${trimCoord(pt.y)}`;
+
+function coordTag(host: ToolHost, pt: Pt): SVGTemplateResult {
+  const s = host.toScreen(pt);
+  const text = fmtCoord(pt);
+  const w = text.length * 6.5 + 10;
+  return svg`<g class="coord" transform="translate(${s.x + 12} ${s.y + 14})">
+    <rect width=${w} height="18" rx="4"></rect>
+    <text x="5" y="13">${text}</text>
+  </g>`;
+}
+
+/** Snap indicator at the snapped point; `readout` adds the "x, y" tag used while drawing. */
+export function snapMarker(host: ToolHost, snap: SnapResult | null, readout = false): SVGTemplateResult | typeof nothing {
   if (!snap) return nothing;
   const s = host.toScreen(snap.pt);
+  const tag = readout ? coordTag(host, snap.pt) : nothing;
   switch (snap.kind) {
     case "vertex":
-      return svg`<rect class="snap vertex" x=${s.x - 6} y=${s.y - 6} width="12" height="12" rx="2"></rect>`;
+      return svg`<rect class="snap vertex" x=${s.x - 6} y=${s.y - 6} width="12" height="12" rx="2"></rect>${tag}`;
     case "wall":
-      return svg`<path class="snap wall" d="M${s.x} ${s.y - 7}L${s.x + 7} ${s.y}L${s.x} ${s.y + 7}L${s.x - 7} ${s.y}Z"></path>`;
+      return svg`<path class="snap wall" d="M${s.x} ${s.y - 7}L${s.x + 7} ${s.y}L${s.x} ${s.y + 7}L${s.x - 7} ${s.y}Z"></path>${tag}`;
     case "axis":
-      return svg`<circle class="snap axis" cx=${s.x} cy=${s.y} r="6"></circle>`;
+      return svg`<circle class="snap axis" cx=${s.x} cy=${s.y} r="6"></circle>${tag}`;
     default:
-      return svg`<circle class="snap grid" cx=${s.x} cy=${s.y} r="3.5"></circle>`;
+      return svg`<circle class="snap grid" cx=${s.x} cy=${s.y} r="3.5"></circle>${tag}`;
   }
 }
 
@@ -515,7 +532,7 @@ export class SelectTool implements Tool {
       return svg`<rect class="marquee" x=${Math.min(a.x, b.x)} y=${Math.min(a.y, b.y)}
         width=${Math.abs(a.x - b.x)} height=${Math.abs(a.y - b.y)}></rect>`;
     }
-    if (d?.kind === "vertex") return snapMarker(host, this.snap);
+    if (d?.kind === "vertex") return snapMarker(host, this.snap, true);
     return nothing;
   }
 }
@@ -615,7 +632,7 @@ export class WallTool implements Tool {
       const s = host.toScreen(last);
       parts.push(svg`<circle class="chain-pt" cx=${s.x} cy=${s.y} r="4"></circle>`);
     }
-    parts.push(snapMarker(host, this.hover));
+    parts.push(snapMarker(host, this.hover, true));
     return svg`${parts}`;
   }
 }
@@ -694,7 +711,7 @@ export class RoomTool implements Tool {
   }
 
   overlay(host: ToolHost) {
-    if (!this.pts.length) return snapMarker(host, this.hover);
+    if (!this.pts.length) return snapMarker(host, this.hover, true);
     const all = this.hover ? [...this.pts, this.hover.pt] : this.pts;
     const pts = all.map((p) => host.toScreen(p));
     const area = all.length >= 3 ? polygonArea(all) : 0;
@@ -707,7 +724,7 @@ export class RoomTool implements Tool {
       ${this.pts.length >= 3 ? svg`<circle class="close-target" cx=${first.x} cy=${first.y} r="9"></circle>` : nothing}
       ${edges}
       ${area > 0 ? dimLabel(host, all[0], all[Math.floor(all.length / 2)], `${area.toFixed(1)} m²`) : nothing}
-      ${snapMarker(host, this.hover)}`;
+      ${snapMarker(host, this.hover, true)}`;
   }
 }
 
@@ -953,14 +970,14 @@ class TwoPointTool implements Tool {
 
   overlay(host: ToolHost) {
     const end = this.b ?? (this.a && !this.done ? this.hover?.pt : null);
-    if (!this.a) return snapMarker(host, this.hover);
+    if (!this.a) return snapMarker(host, this.hover, true);
     const sa = host.toScreen(this.a);
     return svg`
       ${end ? rubber(host, this.a, end, "rubber measure") : nothing}
       <circle class="chain-pt" cx=${sa.x} cy=${sa.y} r="4"></circle>
       ${end ? svg`<circle class="chain-pt" cx=${host.toScreen(end).x} cy=${host.toScreen(end).y} r="4"></circle>` : nothing}
       ${end ? dimLabel(host, this.a, end) : nothing}
-      ${this.done ? nothing : snapMarker(host, this.hover)}`;
+      ${this.done ? nothing : snapMarker(host, this.hover, true)}`;
   }
 }
 

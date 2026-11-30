@@ -187,3 +187,18 @@ export function readSnapPrefs(raw: unknown): { snapGrid: boolean; snapObjects: b
     snapObjects: typeof o.snapObjects === "boolean" ? o.snapObjects : true,
   };
 }
+
+const NICE_STEPS = [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+
+/**
+ * Grid lines to draw. `minor` is the snap step when that step is at least `minPx` on screen;
+ * otherwise it is the smallest legible "nice" multiple of it, so every drawn line lies on snap points.
+ * `major` is every meter, or 5 × minor once minor reaches 1 m.
+ */
+export function gridSteps(snap: number, scale: number, minPx = 6): { minor: number; major: number } {
+  const step = validStep(snap) ? snap : 0.25;
+  const isMultiple = (v: number) => Math.abs(v / step - Math.round(v / step)) < 1e-6;
+  const candidates = [step, ...NICE_STEPS.filter((s) => s > step + 1e-9 && isMultiple(s))];
+  const minor = candidates.find((s) => s * scale >= minPx) ?? candidates[candidates.length - 1];
+  return { minor, major: minor < 1 ? 1 : minor * 5 };
+}

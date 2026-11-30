@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ItemTool, placeAt, SelectTool, type Hit, type ToolHost } from "../src/canvas/tools";
+import { fmtCoord, ItemTool, MeasureTool, placeAt, SelectTool, snapMarker, WallTool, type Hit, type ToolHost } from "../src/canvas/tools";
 import { addBuilding, addFloor, addItem, addRoom, addWalls, createProject, placeDevice, setRoomEdgeCurve, setWallCurve } from "../src/project/ops";
 import type { Project, Pt } from "../src/types";
 
@@ -169,5 +169,46 @@ describe("grid snapping of centers", () => {
     const { project, floorId } = withFloor();
     const placed = placeAt(project, "0x1", floorId, p(1.234, 5.678));
     expect(placed.placements["0x1"]).toEqual({ floorId, x: 1.234, y: 5.678, height: 1 });
+  });
+});
+
+/** Text of a Lit template tree (static strings + interpolated strings/numbers). */
+function flat(t: unknown): string {
+  if (Array.isArray(t)) return t.map(flat).join("");
+  if (t && typeof t === "object" && "strings" in t && "values" in t) {
+    const r = t as { strings: readonly string[]; values: unknown[] };
+    return r.strings.map((s, i) => s + (i < r.values.length ? flat(r.values[i]) : "")).join("");
+  }
+  return typeof t === "string" || typeof t === "number" ? String(t) : "";
+}
+
+describe("coordinate readout", () => {
+  it("formats meters with at most two decimals", () => {
+    expect(fmtCoord(p(3.25, 1.5))).toBe("3.25, 1.5");
+    expect(fmtCoord(p(2.0000001, -0.004))).toBe("2, 0");
+    expect(fmtCoord(p(-1.237, 10))).toBe("-1.24, 10");
+  });
+
+  it("shows x, y next to the cursor while drawing walls and measuring", () => {
+    const { project, floorId } = withFloor();
+    const { host } = fakeHost(project, floorId);
+    const wall = new WallTool();
+    wall.move(ev(p(3.25, 1.5)), host);
+    expect(flat(wall.overlay(host))).toContain("3.25, 1.5");
+    wall.down(ev(p(3.25, 1.5)), host);
+    wall.move(ev(p(6, 1.5)), host);
+    expect(flat(wall.overlay(host))).toContain("6, 1.5");
+    const measure = new MeasureTool();
+    measure.move(ev(p(0.5, 2)), host);
+    expect(flat(measure.overlay(host))).toContain("0.5, 2");
+  });
+
+  it("marks axis-locked points and leaves the readout off unless asked", () => {
+    const { project, floorId } = withFloor();
+    const { host } = fakeHost(project, floorId);
+    const axis = flat(snapMarker(host, { pt: p(1, 2), kind: "axis" }));
+    expect(axis).toContain("snap axis");
+    expect(axis).not.toContain("1, 2");
+    expect(flat(snapMarker(host, { pt: p(1, 2), kind: "grid" }, true))).toContain("1, 2");
   });
 });

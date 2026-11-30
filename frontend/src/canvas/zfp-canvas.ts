@@ -34,7 +34,7 @@ import {
 import { getTopology, isRoute } from "../topology";
 import { mdiBatteryAlertVariantOutline, mdiHelpCircleOutline, mdiPlus } from "../ui/icons";
 import { tokens } from "../ui/styles";
-import { gridPoint, snapContextFor, snapPoint, type SnapOptions, type SnapResult } from "./snapping";
+import { gridPoint, gridSteps, snapContextFor, snapPoint, type SnapOptions, type SnapResult } from "./snapping";
 import {
   createTool,
   curveEdge,
@@ -446,7 +446,7 @@ export class ZfpCanvas extends LitElement {
     if (changed.has("rf")) void this.refreshHeat();
     if (
       changed.has("_vp") || changed.has("rf") || changed.has("layers") || changed.has("floorId") ||
-      changed.has("gridSize") || changed.has("site") || changed.has("project")
+      changed.has("gridSize") || changed.has("snapGrid") || changed.has("site") || changed.has("project")
     ) {
       this.drawBase();
     }
@@ -498,22 +498,22 @@ export class ZfpCanvas extends LitElement {
     const vp = this._vp;
     const [r, g, b] = this.textRgb();
 
-    // grid: minor lines at grid spacing (when legible), majors every meter / 5 m
-    const minorStep = [this.gridSize, 0.5, 1, 2, 5, 10].find((s) => s * vp.scale >= 9) ?? 10;
-    const majorStep = minorStep < 1 ? 1 : minorStep * 5;
+    // grid: minor lines at the snap step (or the next legible multiple of it), majors every meter / 5× minor
+    const { minor: minorStep, major: majorStep } = gridSteps(this.gridSize, vp.scale);
     const tl = toWorld(vp, { x: 0, y: 0 });
     const br = toWorld(vp, { x: this.size.w, y: this.size.h });
     const lines = (step: number, alpha: number) => {
       ctx.strokeStyle = `rgba(${r},${g},${b},${alpha})`;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      for (let x = Math.floor(tl.x / step) * step; x <= br.x; x += step) {
-        const sx = Math.round(x * vp.scale + vp.tx) + 0.5;
+      // index-based so long runs don't accumulate float error and drift off the snap points
+      for (let i = Math.floor(tl.x / step); i * step <= br.x; i++) {
+        const sx = Math.round(i * step * vp.scale + vp.tx) + 0.5;
         ctx.moveTo(sx, 0);
         ctx.lineTo(sx, this.size.h);
       }
-      for (let y = Math.floor(tl.y / step) * step; y <= br.y; y += step) {
-        const sy = Math.round(y * vp.scale + vp.ty) + 0.5;
+      for (let i = Math.floor(tl.y / step); i * step <= br.y; i++) {
+        const sy = Math.round(i * step * vp.scale + vp.ty) + 0.5;
         ctx.moveTo(0, sy);
         ctx.lineTo(this.size.w, sy);
       }
@@ -1908,6 +1908,17 @@ export class ZfpCanvas extends LitElement {
         fill: var(--zfp-accent);
         stroke: none;
         opacity: 0.7;
+      }
+      .coord rect {
+        fill: var(--zfp-surface);
+        stroke: var(--zfp-divider);
+        stroke-width: 1px;
+        opacity: 0.92;
+      }
+      .coord text {
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        fill: var(--zfp-text);
       }
       .room-preview {
         fill: var(--zfp-accent-soft);
