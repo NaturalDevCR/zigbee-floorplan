@@ -1,6 +1,7 @@
 import { add, bboxOf, dist, remapControl, unionBBox } from "../geometry";
 import { ITEM_CATALOG, isItemType } from "../items";
 import { isMaterialId } from "../materials";
+import { pruneSkylights } from "../roof";
 import { DEFAULT_RF } from "../rf/model";
 import type {
   Building,
@@ -424,7 +425,11 @@ export function addRoom(
 export function updateRoom(p: Project, floorId: string, id: string, patch: Partial<Omit<Room, "id">>): Project {
   return mapFloor(p, floorId, (f) => ({
     ...f,
-    rooms: f.rooms.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+    rooms: f.rooms.map((r) => {
+      if (r.id !== id) return r;
+      const next = { ...r, ...patch };
+      return "points" in patch || "curves" in patch ? pruneSkylights(next) : next;
+    }),
   }));
 }
 
@@ -452,9 +457,9 @@ export function setRoomEdgeCurve(p: Project, floorId: string, roomId: string, ed
       const curves = r.points.map((_, i) => (i === edge ? (control ? { ...control } : null) : (r.curves?.[i] ?? null)));
       if (!curves.some((c) => c)) {
         const { curves: _drop, ...rest } = r;
-        return rest;
+        return pruneSkylights(rest);
       }
-      return { ...r, curves };
+      return pruneSkylights({ ...r, curves });
     }),
   }));
 }
@@ -582,7 +587,7 @@ export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt)
 
 function moveRoomVertex(r: Room, i: number, to: Pt): Room {
   const points = r.points.map((pt, k) => (k === i ? { ...to } : pt));
-  if (!r.curves) return { ...r, points };
+  if (!r.curves) return pruneSkylights({ ...r, points });
   const n = r.points.length;
   const prev = (i - 1 + n) % n;
   const next = (i + 1) % n;
@@ -593,7 +598,7 @@ function moveRoomVertex(r: Room, i: number, to: Pt): Room {
     return c;
   });
   const { curves: _drop, ...rest } = r;
-  return curves.some((c) => c) ? { ...rest, points, curves } : { ...rest, points };
+  return pruneSkylights(curves.some((c) => c) ? { ...rest, points, curves } : { ...rest, points });
 }
 
 export type VertexRef = { kind: "wall"; id: string; end: "a" | "b" } | { kind: "room"; id: string; index: number };

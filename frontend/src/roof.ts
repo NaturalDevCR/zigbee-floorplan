@@ -1,5 +1,5 @@
-import { distToSegment, lerp, pointInPolygon, projectOnSegment, segIntersectPoint } from "./geometry";
-import type { Pt, Roof } from "./types";
+import { distToSegment, lerp, pointInPolygon, projectOnSegment, roomPolyline, segIntersectPoint } from "./geometry";
+import type { Pt, Roof, Room } from "./types";
 
 const clean = (v: number) => Math.round(v * 1e9) / 1e9;
 
@@ -68,4 +68,13 @@ export function rectFitsOutline(corners: Pt[], outline: Pt[], eps = 1e-6): boole
     ts.sort((x, y) => x - y);
     return ts.every((t, k) => k === 0 || t - ts[k - 1] <= eps || onOrInside(lerp(a, b, (t + ts[k - 1]) / 2), outline, eps));
   });
+}
+
+/** `room` without the skylights its current outline no longer contains; the same object when all fit. */
+export function pruneSkylights(room: Room): Room {
+  const openings = room.roof?.openings;
+  if (!openings?.length) return room;
+  const outline = roomPolyline(room);
+  const kept = openings.filter((o) => rectFitsOutline(o.points, outline));
+  return kept.length === openings.length ? room : { ...room, roof: { ...room.roof!, openings: kept } };
 }

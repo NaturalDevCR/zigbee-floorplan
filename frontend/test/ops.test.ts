@@ -35,6 +35,7 @@ import {
   unplaceDevice,
   updateFloor,
   updateOpening,
+  updateRoom,
   updateWalls,
   withoutRoofs,
 } from "../src/project/ops";
@@ -929,6 +930,52 @@ describe("roof", () => {
     const stripped = withoutRoofs(p2);
     expect("roof" in stripped.floors[0].rooms[0]).toBe(false);
     expect(p2.floors[0].rooms[0].roof).toEqual(gable);
+  });
+
+  describe("skylights that no longer fit are dropped when the room is reshaped", () => {
+    const sky = [p(2.5, 2.5), p(3.5, 2.5), p(3.5, 3.5), p(2.5, 3.5)];
+    function roofed() {
+      const { project, floorId } = withFloor();
+      const { project: p1, id } = addRoom(project, floorId, "Attic", square);
+      const { project: p2, id: sid } = addRoofOpening(setRoomRoof(p1, floorId, id, gable), floorId, id, sky);
+      return { project: p2, floorId, id, sid };
+    }
+
+    it("moving a vertex inward so the skylight is cut off drops it", () => {
+      const { project, floorId, id } = roofed();
+      const moved = moveVertex(project, floorId, { kind: "room", id, index: 2 }, p(3, 3));
+      expect(moved.floors[0].rooms[0].roof?.openings).toEqual([]);
+    });
+
+    it("a vertex move that keeps it inside keeps it", () => {
+      const { project, floorId, id, sid } = roofed();
+      const moved = moveVertex(project, floorId, { kind: "room", id, index: 2 }, p(5, 5));
+      expect(moved.floors[0].rooms[0].roof?.openings).toEqual([{ id: sid, points: sky }]);
+    });
+
+    it("curving an edge inward over the skylight drops it", () => {
+      const { project, floorId, id, sid } = roofed();
+      const outward = setRoomEdgeCurve(project, floorId, id, 1, p(6, 2));
+      expect(outward.floors[0].rooms[0].roof?.openings).toEqual([{ id: sid, points: sky }]);
+      const inward = setRoomEdgeCurve(project, floorId, id, 1, p(2, 2));
+      expect(inward.floors[0].rooms[0].roof?.openings).toEqual([]);
+    });
+
+    it("updateRoom with new points drops it; other patches leave skylights alone", () => {
+      const { project, floorId, id, sid } = roofed();
+      const renamed = updateRoom(project, floorId, id, { name: "Loft" });
+      expect(renamed.floors[0].rooms[0].roof?.openings).toEqual([{ id: sid, points: sky }]);
+      const shrunk = updateRoom(project, floorId, id, { points: [p(0, 0), p(2, 0), p(2, 2), p(0, 2)] });
+      expect(shrunk.floors[0].rooms[0].roof?.openings).toEqual([]);
+    });
+
+    it("undo restores the dropped skylight", () => {
+      const { project, floorId, id, sid } = roofed();
+      const h = new History(project);
+      h.push(moveVertex(project, floorId, { kind: "room", id, index: 2 }, p(3, 3)));
+      expect(h.present.floors[0].rooms[0].roof?.openings).toEqual([]);
+      expect(h.undo().floors[0].rooms[0].roof?.openings).toEqual([{ id: sid, points: sky }]);
+    });
   });
 
   it("normalizes roofs: clamps heights, drops bad shapes and bad skylights", () => {
