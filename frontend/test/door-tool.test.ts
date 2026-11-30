@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { DoorTool, type Hit, type ToolHost } from "../src/canvas/tools";
+import { DoorTool, SelectTool, type Hit, type ToolHost } from "../src/canvas/tools";
 import { addBuilding, addFloor, addOpening, addWalls, createProject } from "../src/project/ops";
 import type { Project, Pt } from "../src/types";
 
 const p = (x: number, y: number) => ({ x, y });
 
-/** Minimal host: pointer events carry world coordinates in clientX/clientY. */
+const SCALE = 50;
+
+/** Minimal host: screen = world * SCALE, no pan. */
 function fakeHost(project: Project, floorId: string, hit: Hit | null = null) {
   const state = { project, selection: [] as string[], preview: null as Project | null, commits: 0 };
   const host: ToolHost = {
@@ -15,15 +17,15 @@ function fakeHost(project: Project, floorId: string, hit: Hit | null = null) {
     get floor() {
       return state.project.floors.find((f) => f.id === floorId)!;
     },
-    vp: { scale: 50, tx: 0, ty: 0 },
+    vp: { scale: SCALE, tx: 0, ty: 0 },
     get selection() {
       return state.selection;
     },
     wallMaterial: "drywall",
     wallThickness: 0.15,
     gridSize: 0.1,
-    world: (ev) => p(ev.clientX, ev.clientY),
-    toScreen: (pt) => pt,
+    world: (ev) => p(ev.clientX / SCALE, ev.clientY / SCALE),
+    toScreen: (pt) => p(pt.x * SCALE, pt.y * SCALE),
     snap: (raw) => ({ pt: raw, kind: "grid" }),
     hitTest: () => hit,
     commit: (fn) => {
@@ -44,7 +46,7 @@ function fakeHost(project: Project, floorId: string, hit: Hit | null = null) {
   return { host, state };
 }
 
-const ev = (pt: Pt, button = 0) => ({ clientX: pt.x, clientY: pt.y, button, shiftKey: false }) as PointerEvent;
+const ev = (pt: Pt, button = 0) => ({ clientX: pt.x * SCALE, clientY: pt.y * SCALE, button, shiftKey: false }) as PointerEvent;
 
 function withWall() {
   const b = addBuilding(createProject(), "House");
@@ -90,5 +92,46 @@ describe("DoorTool", () => {
     tool.down(ev(p(2.7, 0)), host);
     expect(state.project.floors[0].walls[0].openings).toHaveLength(1);
     expect(state.selection).toEqual([]);
+  });
+});
+
+describe("SelectTool door drag", () => {
+  function withDoor() {
+    const { project, floorId, wallId } = withWall();
+    const { project: p1, id } = addOpening(project, floorId, wallId, 0.5);
+    return { project: p1, floorId, wallId, openingId: id! };
+  }
+
+  it("drags a door along its wall without selecting anything", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    const { host, state } = fakeHost(project, floorId, { kind: "opening", wallId, openingId });
+    const tool = new SelectTool();
+    tool.down(ev(p(2.5, 0)), host);
+    tool.move(ev(p(3.5, 0.4)), host);
+    expect(state.preview?.floors[0].walls[0].openings![0].offset).toBeCloseTo(0.7);
+    tool.up(ev(p(3.5, 0.4)), host);
+    expect(state.project.floors[0].walls[0].openings![0].offset).toBeCloseTo(0.7);
+    expect(state.preview).toBeNull();
+    expect(state.selection).toEqual([]);
+  });
+
+  it("clamps the door between the wall's ends", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    const { host, state } = fakeHost(project, floorId, { kind: "opening", wallId, openingId });
+    const tool = new SelectTool();
+    tool.down(ev(p(2.5, 0)), host);
+    tool.move(ev(p(9, 0)), host);
+    tool.up(ev(p(9, 0)), host);
+    expect(state.project.floors[0].walls[0].openings![0].offset).toBeCloseTo(1 - 0.45 / 5);
+  });
+
+  it("a tap on a door selects its wall", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    const { host, state } = fakeHost(project, floorId, { kind: "opening", wallId, openingId });
+    const tool = new SelectTool();
+    tool.down(ev(p(2.5, 0)), host);
+    tool.up(ev(p(2.5, 0)), host);
+    expect(state.commits).toBe(0);
+    expect(state.selection).toEqual([wallId]);
   });
 });

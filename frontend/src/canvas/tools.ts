@@ -12,6 +12,7 @@ import {
   removeItems,
   setBackgroundCrop,
   unplaceDevice,
+  updateOpening,
   updatePlacement,
   type VertexRef,
 } from "../project/ops";
@@ -25,6 +26,7 @@ export type Hit =
   | { kind: "device"; ieee: string }
   | { kind: "vertex"; ref: VertexRef; pt: Pt }
   | { kind: "wall"; id: string }
+  | { kind: "opening"; wallId: string; openingId: string }
   | { kind: "room"; id: string }
   | { kind: "label"; roomId: string }
   | { kind: "building"; id: string; label: boolean };
@@ -128,6 +130,16 @@ export function labelTarget(world: Pt, poly: Pt[], scale: number): Pt {
   return pointInPolygon(inner, poly) ? inner : centroid;
 }
 
+/** Offset along its wall that a dragged opening lands on, kept clear of the wall's ends. */
+function openingOffset(floor: Floor, wallId: string, openingId: string, world: Pt): number | null {
+  const wall = floor.walls.find((w) => w.id === wallId);
+  const opening = wall?.openings?.find((o) => o.id === openingId);
+  if (!wall || !opening) return null;
+  const length = dist(wall.a, wall.b);
+  const halfT = length > 0 ? Math.min(0.5, opening.width / 2 / length) : 0.5;
+  return Math.min(1 - halfT, Math.max(halfT, projectOnSegment(world, wall.a, wall.b).t));
+}
+
 // ---------- select ----------
 
 type Drag =
@@ -135,6 +147,7 @@ type Drag =
   | { kind: "vertex"; ref: VertexRef; start: Pt; startScreen: Pt; moved: boolean }
   | { kind: "device"; ieee: string; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "label"; roomId: string; startScreen: Pt; moved: boolean; offset: Pt }
+  | { kind: "opening"; wallId: string; openingId: string; startScreen: Pt; moved: boolean }
   | { kind: "marquee"; start: Pt; startScreen: Pt; current: Pt; additive: boolean };
 
 export class SelectTool implements Tool {
@@ -143,7 +156,8 @@ export class SelectTool implements Tool {
   private snap: SnapResult | null = null;
 
   cursor(): string {
-    return this.drag?.kind === "move" || this.drag?.kind === "device" ? "grabbing" : "default";
+    const kind = this.drag?.kind;
+    return kind === "move" || kind === "device" || kind === "opening" ? "grabbing" : "default";
   }
 
   down(ev: PointerEvent, host: ToolHost): void {
@@ -161,6 +175,10 @@ export class SelectTool implements Tool {
     }
     if (hit?.kind === "vertex") {
       this.drag = { kind: "vertex", ref: hit.ref, start: hit.pt, startScreen: screen, moved: false };
+      return;
+    }
+    if (hit?.kind === "opening") {
+      this.drag = { kind: "opening", wallId: hit.wallId, openingId: hit.openingId, startScreen: screen, moved: false };
       return;
     }
     if (hit?.kind === "label") {
@@ -217,6 +235,9 @@ export class SelectTool implements Tool {
     } else if (d.kind === "label") {
       const room = host.floor.rooms.find((r) => r.id === d.roomId);
       if (room) host.setPreview(moveRoomLabel(host.project, host.floor.id, d.roomId, labelTarget(add(world, d.offset), room.points, host.vp.scale)));
+    } else if (d.kind === "opening") {
+      const offset = openingOffset(host.floor, d.wallId, d.openingId, world);
+      if (offset !== null) host.setPreview(updateOpening(host.project, host.floor.id, d.wallId, d.openingId, { offset }));
     }
   }
 
@@ -237,6 +258,7 @@ export class SelectTool implements Tool {
     }
     if (!d.moved) {
       if (d.kind === "device") host.emit("zfp-device-click", { ieee: d.ieee });
+      else if (d.kind === "opening" && !host.selection.includes(d.wallId)) host.select([d.wallId]);
       return;
     }
     const world = host.world(ev);
@@ -247,6 +269,11 @@ export class SelectTool implements Tool {
         const target = labelTarget(add(world, d.offset), room.points, host.vp.scale);
         host.commit((p) => moveRoomLabel(p, host.floor.id, d.roomId, target));
       }
+      return;
+    }
+    if (d.kind === "opening") {
+      const offset = openingOffset(host.floor, d.wallId, d.openingId, world);
+      if (offset !== null) host.commit((p) => updateOpening(p, host.floor.id, d.wallId, d.openingId, { offset }));
       return;
     }
     if (d.kind === "move") {

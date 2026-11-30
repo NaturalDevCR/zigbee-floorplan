@@ -1,6 +1,6 @@
 import { css, html, LitElement, nothing, svg, type PropertyValues, type SVGTemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { bboxOf, dist, distToSegment, pointInPolygon, polygonArea, roomLabelAnchor, unionBBox } from "../geometry";
+import { bboxOf, dist, distToSegment, lerp, pointInPolygon, polygonArea, roomLabelAnchor, unionBBox } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
 import { MATERIALS } from "../materials";
 import type { RfResult } from "../rf/engine";
@@ -602,6 +602,14 @@ export class ZfpCanvas extends LitElement {
       const i = room.points.findIndex((p) => dist(toScreen(this._vp, p), s) <= handleTol);
       if (i >= 0) return { kind: "vertex", ref: { kind: "room", id: room.id, index: i }, pt: room.points[i] };
     }
+    if (this.doorHandlesShown) {
+      for (const wall of f.walls) {
+        for (const o of wall.openings ?? []) {
+          const pt = lerp(wall.a, wall.b, o.offset);
+          if (dist(toScreen(this._vp, pt), s) <= handleTol) return { kind: "opening", wallId: wall.id, openingId: o.id };
+        }
+      }
+    }
     if (this._vp.scale >= 14 && this.layers.labels) {
       const byArea = [...f.rooms].sort((a, b) => polygonArea(a.points) - polygonArea(b.points));
       for (const room of byArea) {
@@ -1032,15 +1040,26 @@ export class ZfpCanvas extends LitElement {
     });
   }
 
+  /** Door handles are draggable in the Select tool, whether or not their wall is selected. */
+  private get doorHandlesShown(): boolean {
+    return this.editable && this.tool === "select" && !this.site && !this.placing;
+  }
+
   private renderSelectionHandles(f: Floor) {
     if (!this.editable || this.tool !== "select") return nothing;
     const pts: Pt[] = [];
     for (const w of f.walls) if (this.selection.includes(w.id)) pts.push(w.a, w.b);
     for (const r of f.rooms) if (this.selection.includes(r.id)) pts.push(...r.points);
-    return pts.map((p) => {
+    const doors = this.doorHandlesShown
+      ? f.walls.flatMap((w) => (w.openings ?? []).map((o) => {
+          const s = toScreen(this._vp, lerp(w.a, w.b, o.offset));
+          return svg`<circle class="door-handle" cx=${s.x} cy=${s.y} r="4.5"></circle>`;
+        }))
+      : [];
+    return svg`${doors}${pts.map((p) => {
       const s = toScreen(this._vp, p);
       return svg`<rect class="handle" x=${s.x - 5} y=${s.y - 5} width="10" height="10" rx="2"></rect>`;
-    });
+    })}`;
   }
 
   private renderLinks(devices: Map<string, ZDevice>) {
@@ -1263,6 +1282,12 @@ export class ZfpCanvas extends LitElement {
       }
       .bg.editing {
         outline: 2px dashed var(--zfp-accent);
+      }
+      .door-handle {
+        fill: var(--zfp-surface);
+        stroke: var(--zfp-accent);
+        stroke-width: 1.5px;
+        cursor: grab;
       }
       .door-hover {
         fill: var(--zfp-accent, #fff);
