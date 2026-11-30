@@ -951,6 +951,7 @@ export class ItemTool implements Tool {
 export class TextTool implements Tool {
   readonly id = "text" as const;
   private hover: Pt | null = null;
+  private placed: string | null = null;
 
   cursor(): string {
     return "text";
@@ -963,8 +964,7 @@ export class TextTool implements Tool {
     const text = host.t("text.default");
     host.commit((p) => addTextLabel(p, host.floor.id, { id, text, x: pt.x, y: pt.y, size: DEFAULT_TEXT_SIZE, rotation: 0 }));
     host.select([id]);
-    // the panel switches to Select and focuses the label's text field
-    host.emit("zfp-text-placed", { id });
+    this.placed = id;
   }
 
   move(ev: PointerEvent, host: ToolHost): void {
@@ -972,13 +972,19 @@ export class TextTool implements Tool {
     host.redraw();
   }
 
-  up(): void {}
+  up(_ev: PointerEvent, host: ToolHost): void {
+    const id = this.placed;
+    this.placed = null;
+    // on release, not press: the press's own mousedown would steal focus back to the canvas
+    if (id) host.emit("zfp-text-placed", { id });
+  }
 
   key(): boolean {
     return false;
   }
 
   cancel(host: ToolHost): void {
+    this.placed = null;
     this.hover = null;
     host.redraw();
   }

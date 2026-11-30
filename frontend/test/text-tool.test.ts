@@ -175,12 +175,15 @@ describe("TextTool", () => {
   it("click places a default label at the grid-snapped point, selects it and asks to switch to Select", () => {
     const { project, floorId } = emptyFloor();
     const { host, state } = fakeHost(project, floorId);
-    new TextTool().down(ev(p(1.2, 3.4)), host);
+    const tool = new TextTool();
+    tool.down(ev(p(1.23, 3.47)), host);
+    expect(state.emitted).toEqual([]);
+    tool.up(ev(p(1.23, 3.47)), host);
     const labels = state.project.floors[0].labels!;
     expect(labels).toHaveLength(1);
     expect(labels[0]).toMatchObject({ text: "text.default", size: 0.3, rotation: 0 });
     expect(labels[0].x).toBeCloseTo(1.2, 9);
-    expect(labels[0].y).toBeCloseTo(3.4, 9);
+    expect(labels[0].y).toBeCloseTo(3.5, 9);
     expect(state.commits).toBe(1);
     expect(state.selection).toEqual([labels[0].id]);
     expect(state.emitted).toEqual([["zfp-text-placed", { id: labels[0].id }]]);
