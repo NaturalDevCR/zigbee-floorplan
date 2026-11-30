@@ -5,6 +5,8 @@ import {
   dist,
   distToSegment,
   doorSymbol,
+  halfWallAxis,
+  halfWallHeight,
   lerp,
   pointInPolygon,
   polygonArea,
@@ -1194,7 +1196,8 @@ export class ZfpCanvas extends LitElement {
                 stroke-dasharray=${`${4 * px} ${3 * px}`}></path>`
             : null;
         const clip = `zfp-wall-clip-${f.id}-${w.id}`;
-        return svg`<g class=${wallBodyClass(w)}>
+        const half = halfWallHeight(w, f) !== null;
+        return svg`<g class=${half ? `${wallBodyClass(w)} half` : wallBodyClass(w)}>
             <path class="wall" d=${d} fill=${m.color}
               stroke=${thin ? m.color : "none"} stroke-width=${thin ? 2 * px - w.thickness : 0}></path>
             ${overlay
@@ -1202,8 +1205,16 @@ export class ZfpCanvas extends LitElement {
                 <g clip-path=${`url(#${clip})`}>${overlay}</g>`
               : nothing}
           </g>
+          ${half ? this.renderHalfAxis(w) : nothing}
           ${(w.openings ?? []).map((o) => this.renderOpening(w, o, px))}`;
       })}`;
+  }
+
+  /** Dashed centerline drawn over a half wall so it reads as a low wall at a glance. */
+  private renderHalfAxis(w: Wall) {
+    return halfWallAxis(w).map(
+      (pts) => svg`<polyline class="wall-half-axis" points=${pts.map((pt) => `${pt.x},${pt.y}`).join(" ")}></polyline>`,
+    );
   }
 
   private renderOpening(wall: Wall, o: Opening, px: number) {
@@ -1664,6 +1675,18 @@ export class ZfpCanvas extends LitElement {
       }
       .wall {
         stroke-linejoin: miter;
+      }
+      .wall-body.half {
+        opacity: 0.55;
+      }
+      .wall-half-axis {
+        fill: none;
+        stroke: var(--zfp-text);
+        stroke-opacity: 0.6;
+        stroke-width: 1px;
+        stroke-dasharray: 5 4;
+        vector-effect: non-scaling-stroke;
+        pointer-events: none;
       }
       .wall-sel {
         stroke: var(--zfp-accent);

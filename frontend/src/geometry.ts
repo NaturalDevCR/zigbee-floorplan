@@ -203,6 +203,13 @@ export function wallHeightLabel(wall: Wall, floor: Pick<Floor, "height">): strin
   return `h ${r.toFixed(oneDecimal ? 1 : 2)} m`;
 }
 
+/** Centerline polylines of a wall's solid pieces (door spans cut out, curves flattened);
+ * drawn dashed over half walls. */
+export function halfWallAxis(wall: Wall): Pt[][] {
+  if (wall.curve) return [wallPolyline(wall)];
+  return wallSegmentsExcludingOpenings(wall).map((s) => [s.a, s.b]);
+}
+
 /** Room outline with curved edges sampled; returns `room.points` itself when no edge is curved. */
 export function roomPolyline(room: Room): Pt[] {
   if (!room.curves?.some((c) => c)) return room.points;

@@ -8,6 +8,7 @@ import {
   doorOpenSide,
   doorSymbol,
   flattenEdge,
+  halfWallAxis,
   halfWallHeight,
   pointInPolygon,
   polygonArea,
@@ -349,5 +350,25 @@ describe("door opening side", () => {
     expect(sideArrow(p(1, 1))).toBe("↘");
     expect(sideArrow(p(-1, -1))).toBe("↖");
     expect(sideArrow(p(0.6, -0.8))).toBe("↗");
+  });
+});
+
+describe("halfWallAxis", () => {
+  const base = { id: "w", a: p(0, 0), b: p(10, 0), thickness: 0.1, material: "brick" as const, height: 1 };
+
+  it("is the whole centerline for a plain wall", () => {
+    expect(halfWallAxis(base)).toEqual([[p(0, 0), p(10, 0)]]);
+  });
+
+  it("skips door spans", () => {
+    const withDoor = { ...base, openings: [{ id: "o", offset: 0.5, width: 2, material: "wood" as const, swing: "right" as const }] };
+    expect(halfWallAxis(withDoor)).toEqual([[p(0, 0), p(4, 0)], [p(6, 0), p(10, 0)]]);
+  });
+
+  it("follows a curved wall's flattened polyline", () => {
+    const curved = { ...base, curve: p(5, 4) };
+    const [axis] = halfWallAxis(curved);
+    expect(axis).toEqual(wallPolyline(curved));
+    expect(axis.length).toBeGreaterThan(2);
   });
 });
