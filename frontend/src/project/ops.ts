@@ -486,6 +486,26 @@ export function removeRoofOpening(p: Project, floorId: string, roomId: string, o
   return setRoomRoof(p, floorId, roomId, { ...room.roof, openings: (room.roof.openings ?? []).filter((o) => o.id !== openingId) });
 }
 
+/** `p` without room roofs: they are documentation only and never reach the RF model. */
+export function withoutRoofs(p: Project): Project {
+  if (!p.floors.some((f) => f.rooms.some((r) => r.roof))) return p;
+  return {
+    ...p,
+    floors: p.floors.map((f) =>
+      f.rooms.some((r) => r.roof)
+        ? {
+            ...f,
+            rooms: f.rooms.map((r) => {
+              if (!r.roof) return r;
+              const { roof: _drop, ...rest } = r;
+              return rest;
+            }),
+          }
+        : f,
+    ),
+  };
+}
+
 export function addItem(p: Project, floorId: string, type: ItemType, at: Pt, name: string): { project: Project; id: string } {
   const def = ITEM_CATALOG[type];
   const item: Item = { id: newId(), type, name, x: at.x, y: at.y, width: def.width, depth: def.depth, rotation: 0 };

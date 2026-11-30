@@ -36,6 +36,7 @@ import {
   updateFloor,
   updateOpening,
   updateWalls,
+  withoutRoofs,
 } from "../src/project/ops";
 import type { Project } from "../src/types";
 
@@ -858,6 +859,16 @@ describe("roof", () => {
     expect(copy.openings![0].id).not.toBe(sid);
     expect(copy.openings![0].points).toEqual([p(1, 1), p(2, 1), p(2, 2), p(1, 2)]);
     expect(copy.openings![0].points[0]).not.toBe(p3.floors[0].rooms[0].roof!.openings![0].points[0]);
+  });
+
+  it("withoutRoofs strips roofs for the RF model and leaves roofless projects untouched", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, id } = addRoom(project, floorId, "Attic", square);
+    expect(withoutRoofs(p1)).toBe(p1);
+    const p2 = setRoomRoof(p1, floorId, id, gable);
+    const stripped = withoutRoofs(p2);
+    expect("roof" in stripped.floors[0].rooms[0]).toBe(false);
+    expect(p2.floors[0].rooms[0].roof).toEqual(gable);
   });
 
   it("normalizes roofs: clamps heights, drops bad shapes and bad skylights", () => {
