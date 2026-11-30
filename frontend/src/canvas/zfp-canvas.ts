@@ -19,6 +19,7 @@ import type { I18nKey, Translate } from "../i18n";
 import { ITEM_CATALOG, itemCorners } from "../items";
 import { textLabelAt, textLabelCorners, textLabelShown, textLabelWidth } from "../text-labels";
 import { MATERIALS } from "../materials";
+import { DEFAULT_LAYERS, type Layers } from "../layers";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
 import { buildingExtent, floorsOf, moveRoomLabel, rotatableSelection, selectionBounds, updateBuilding } from "../project/ops";
@@ -68,25 +69,7 @@ const roomPath = (r: Room): string => {
 
 const wallPath = (w: Wall): string => `M${w.a.x} ${w.a.y} Q${w.curve!.x} ${w.curve!.y} ${w.b.x} ${w.b.y}`;
 
-export interface Layers {
-  heatmap: boolean;
-  links: boolean;
-  labels: boolean;
-  background: boolean;
-  suggestions: boolean;
-  ghost: boolean;
-  roof: boolean;
-}
-
-export const DEFAULT_LAYERS: Layers = {
-  heatmap: true,
-  links: true,
-  labels: true,
-  background: true,
-  suggestions: true,
-  ghost: true,
-  roof: true,
-};
+export { DEFAULT_LAYERS, type Layers } from "../layers";
 
 export const DEVICE_DRAG_TYPE = "application/x-zigbee-floorplan-device";
 

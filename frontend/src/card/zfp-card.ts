@@ -1,6 +1,6 @@
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import "../canvas/zfp-canvas";
-import type { Layers, SiteView, ZfpCanvas } from "../canvas/zfp-canvas";
+import type { SiteView, ZfpCanvas } from "../canvas/zfp-canvas";
 import { DEVICE_PREFIX } from "../canvas/tools";
 import { FloorplanController } from "../data/controller";
 import type { HomeAssistant } from "../data/hass";
@@ -12,8 +12,9 @@ import type { RfResult } from "../rf/engine";
 import "../ui/device-detail";
 import { icon, mdiFitToScreenOutline, mdiFloorPlan } from "../ui/icons";
 import { controls, tokens } from "../ui/styles";
+import { ALL_CARD_LAYERS, cardLayers, DEFAULT_CARD_LAYERS, type CardLayer, type Layers } from "../layers";
 
-export type CardLayer = keyof Layers;
+export { ALL_CARD_LAYERS, DEFAULT_CARD_LAYERS, type CardLayer } from "../layers";
 
 export interface CardConfig {
   type: string;
@@ -28,10 +29,6 @@ export interface CardConfig {
   show_floor_tabs?: boolean;
   links?: "tree" | "all";
 }
-
-/** Layers the card can show; "ghost" is an editing aid and stays off. */
-export const ALL_CARD_LAYERS: CardLayer[] = ["heatmap", "links", "labels", "background", "suggestions", "roof"];
-export const DEFAULT_CARD_LAYERS: CardLayer[] = ["heatmap", "links", "labels", "background", "roof"];
 
 export class ZigbeeFloorplanCard extends LitElement {
   static properties = {
@@ -209,8 +206,7 @@ export class ZigbeeFloorplanCard extends LitElement {
   }
 
   private layers(): Layers {
-    const list = this._config?.layers ?? DEFAULT_CARD_LAYERS;
-    return { ...Object.fromEntries(ALL_CARD_LAYERS.map((l) => [l, list.includes(l)])), ghost: false } as unknown as Layers;
+    return cardLayers(this._config?.layers);
   }
 
   protected render() {

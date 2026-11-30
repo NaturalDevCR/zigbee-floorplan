@@ -2,7 +2,8 @@ import { html, LitElement, nothing } from "lit";
 import { FloorplanController } from "../data/controller";
 import type { HomeAssistant } from "../data/hass";
 import { translator, type I18nKey } from "../i18n";
-import { ALL_CARD_LAYERS, DEFAULT_CARD_LAYERS, type CardConfig } from "./zfp-card";
+import { effectiveCardLayerList } from "../layers";
+import { ALL_CARD_LAYERS, type CardConfig } from "./zfp-card";
 
 /** Visual editor for the card, built on Home Assistant's `ha-form`. */
 export class ZigbeeFloorplanCardEditor extends LitElement {
@@ -103,10 +104,11 @@ export class ZigbeeFloorplanCardEditor extends LitElement {
     };
     const data = {
       height: 420,
-      layers: DEFAULT_CARD_LAYERS,
       links: "tree",
       show_floor_tabs: true,
       ...this._config,
+      // pre-0.3.0 lists show "devices" checked, matching what the card draws
+      layers: effectiveCardLayerList(this._config.layers),
       floor: this._config.floor ?? "",
       building: this._config.building ?? "",
     };

@@ -1,6 +1,7 @@
 import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult } from "lit";
 import "../canvas/zfp-canvas";
-import { DEFAULT_LAYERS, type Layers, type SiteView, type ZfpCanvas } from "../canvas/zfp-canvas";
+import type { SiteView, ZfpCanvas } from "../canvas/zfp-canvas";
+import { normalizeLayers, type Layers } from "../layers";
 import { readSnapPrefs } from "../canvas/snapping";
 import { DEVICE_PREFIX, type ToolId } from "../canvas/tools";
 import { prepareImage } from "../data/api";
@@ -216,7 +217,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._buildingMenu = false;
     this._mode = prefs.mode ?? "view";
     this._tool = "select";
-    this._layers = { ...DEFAULT_LAYERS, ...prefs.layers };
+    this._layers = normalizeLayers(prefs.layers);
     this._linkMode = prefs.linkMode ?? "tree";
     this._selection = [];
     this._placing = null;
