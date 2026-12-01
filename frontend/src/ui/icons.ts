@@ -27,6 +27,7 @@ export {
   mdiEyeOutline,
   mdiFitToScreenOutline,
   mdiFloorPlan,
+  mdiFormatText,
   mdiHandBackRightOutline,
   mdiHelpCircleOutline,
   mdiImageOutline,

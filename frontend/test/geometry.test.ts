@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   bboxOf,
+  clampWallHeight,
   controlFromMidpoint,
   curveMidpoint,
   distToSegment,
+  doorOpenSide,
   doorSymbol,
   flattenEdge,
+  halfWallAxis,
+  halfWallHeight,
   pointInPolygon,
   polygonArea,
   polylineLength,
@@ -15,7 +19,9 @@ import {
   roomPolyline,
   segIntersect,
   segIntersectPoint,
+  sideArrow,
   wallPolyline,
+  wallHeightLabel,
   wallSegmentsExcludingOpenings,
 } from "../src/geometry";
 
@@ -260,5 +266,109 @@ describe("remapControl", () => {
 
   it("is undefined for a collapsed chord", () => {
     expect(remapControl(p(2, 2), p(0, 0), p(4, 0), p(1, 1), p(1, 1))).toBeUndefined();
+  });
+});
+
+describe("wall height helpers", () => {
+  const w = (height?: number) => ({
+    id: "w", a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick" as const, ...(height === undefined ? {} : { height }),
+  });
+  const floor = { height: 2.7 };
+
+  it("clampWallHeight clamps to [0.1, 20] and drops full-height or non-numeric values", () => {
+    expect(clampWallHeight(1.2, 2.7)).toBe(1.2);
+    expect(clampWallHeight(0.01, 2.7)).toBe(0.1);
+    expect(clampWallHeight(-5, 2.7)).toBe(0.1);
+    expect(clampWallHeight(2.7, 2.7)).toBeUndefined();
+    expect(clampWallHeight(3, 2.7)).toBeUndefined();
+    expect(clampWallHeight(50, 30)).toBe(20);
+    expect(clampWallHeight(50, Infinity)).toBe(20);
+    for (const bad of ["1", null, undefined, true, {}, NaN, Infinity, -Infinity]) {
+      expect(clampWallHeight(bad, 2.7)).toBeUndefined();
+    }
+  });
+
+  it("halfWallHeight is null for a full wall and for one as tall as the floor", () => {
+    expect(halfWallHeight(w(), floor)).toBeNull();
+    expect(halfWallHeight(w(2.7), floor)).toBeNull();
+    expect(halfWallHeight(w(3), floor)).toBeNull();
+    expect(halfWallHeight(w(1), floor)).toBe(1);
+  });
+
+  it("wallHeightLabel formats half walls and skips full ones", () => {
+    expect(wallHeightLabel(w(1), floor)).toBe("h 1.0 m");
+    expect(wallHeightLabel(w(1.1), floor)).toBe("h 1.1 m");
+    expect(wallHeightLabel(w(0.85), floor)).toBe("h 0.85 m");
+    expect(wallHeightLabel(w(1.234), floor)).toBe("h 1.23 m");
+    expect(wallHeightLabel(w(), floor)).toBeNull();
+    expect(wallHeightLabel(w(2.7), floor)).toBeNull();
+  });
+});
+
+describe("door opening side", () => {
+  const wall = { id: "h", a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "drywall" as const };
+  const door = (swing: "left" | "right" | "none", flip?: boolean) => ({
+    id: "o", offset: 0.5, width: 1, material: "wood" as const, swing, ...(flip === undefined ? {} : { flip }),
+  });
+
+  it("flip mirrors the leaf across the wall line, keeping hinge and closed jamb", () => {
+    for (const swing of ["left", "right"] as const) {
+      const a = doorSymbol(wall, door(swing))!.swing!;
+      const b = doorSymbol(wall, door(swing, true))!.swing!;
+      expect(b.hinge).toEqual(a.hinge);
+      expect(b.arcStart).toEqual(a.arcStart);
+      expect(b.leafEnd.x).toBeCloseTo(a.leafEnd.x);
+      expect(b.leafEnd.y).toBeCloseTo(-a.leafEnd.y);
+      expect(b.sweep).not.toBe(a.sweep);
+      // the flipped arc is still a quarter circle around the hinge
+      const c = arcCenter(b.arcStart, b.leafEnd, b.radius, 0, b.sweep);
+      expect(c.x).toBeCloseTo(b.hinge.x);
+      expect(c.y).toBeCloseTo(b.hinge.y);
+    }
+  });
+
+  it("flip: false draws exactly like no flip", () => {
+    expect(doorSymbol(wall, door("right", false))).toEqual(doorSymbol(wall, door("right")));
+  });
+
+  it("doorOpenSide points to the leaf's side, and is null without a leaf", () => {
+    expect(doorOpenSide(wall, door("right"))).toEqual({ x: -0, y: 1 });
+    expect(doorOpenSide(wall, door("right", true))).toEqual({ x: 0, y: -1 });
+    expect(doorOpenSide(wall, door("none"))).toBeNull();
+    const s = doorSymbol(wall, door("left", true))!.swing!;
+    const side = doorOpenSide(wall, door("left", true))!;
+    expect(Math.sign(s.leafEnd.y - s.hinge.y)).toBe(Math.sign(side.y));
+  });
+
+  it("sideArrow picks the nearest of eight screen directions", () => {
+    expect(sideArrow(p(1, 0))).toBe("→");
+    expect(sideArrow(p(0, 1))).toBe("↓");
+    expect(sideArrow(p(-0, 1))).toBe("↓");
+    expect(sideArrow(p(0, -1))).toBe("↑");
+    expect(sideArrow(p(-1, 0))).toBe("←");
+    expect(sideArrow(p(-1, -0))).toBe("←");
+    expect(sideArrow(p(1, 1))).toBe("↘");
+    expect(sideArrow(p(-1, -1))).toBe("↖");
+    expect(sideArrow(p(0.6, -0.8))).toBe("↗");
+  });
+});
+
+describe("halfWallAxis", () => {
+  const base = { id: "w", a: p(0, 0), b: p(10, 0), thickness: 0.1, material: "brick" as const, height: 1 };
+
+  it("is the whole centerline for a plain wall", () => {
+    expect(halfWallAxis(base)).toEqual([[p(0, 0), p(10, 0)]]);
+  });
+
+  it("skips door spans", () => {
+    const withDoor = { ...base, openings: [{ id: "o", offset: 0.5, width: 2, material: "wood" as const, swing: "right" as const }] };
+    expect(halfWallAxis(withDoor)).toEqual([[p(0, 0), p(4, 0)], [p(6, 0), p(10, 0)]]);
+  });
+
+  it("follows a curved wall's flattened polyline", () => {
+    const curved = { ...base, curve: p(5, 4) };
+    const [axis] = halfWallAxis(curved);
+    expect(axis).toEqual(wallPolyline(curved));
+    expect(axis.length).toBeGreaterThan(2);
   });
 });

@@ -1,7 +1,15 @@
-import { add, bboxOf, dist, remapControl, roomPolyline, unionBBox, wallPolyline } from "../geometry";
+import { add, bboxCenter, bboxOf, clampWallHeight, dist, remapControl, roomPolyline, unionBBox, wallPolyline, type BBox } from "../geometry";
 import { ITEM_CATALOG, isItemType, itemCorners } from "../items";
 import { isMaterialId } from "../materials";
 import { pruneSkylights } from "../roof";
+import {
+  clampTextSize,
+  cleanLabelText,
+  DEFAULT_TEXT_SIZE,
+  MAX_LABELS_PER_FLOOR,
+  textLabelCorners,
+  wrapLabelRotation,
+} from "../text-labels";
 import { DEFAULT_RF } from "../rf/model";
 import type {
   Building,
@@ -18,6 +26,7 @@ import type {
   Roof,
   RoofOpening,
   Room,
+  TextLabel,
   Wall,
 } from "../types";
 
@@ -27,9 +36,14 @@ const SAME_POINT = 1e-6;
 export const DEFAULT_DOOR_WIDTH = 0.9;
 /** meters; narrower openings are rejected */
 export const MIN_OPENING_WIDTH = 0.2;
+/** meters; shorter lengths typed into the inspector are ignored */
+export const MIN_WALL_LENGTH = 0.01;
 const MAX_OPENINGS_PER_WALL = 64;
 /** meters; cap on furniture width/depth when loading */
 const MAX_ITEM_SIZE = 100;
+
+/** Selection ids of placed devices carry this prefix before the ieee address. */
+export const DEVICE_PREFIX = "dev:";
 
 /** True when an opening of `width` at `offset` (both in the wall's 0..1 parametrization,
  * `width` converted via `wallLength`) would overlap any opening already in `existing`. */
@@ -144,6 +158,7 @@ export function floorExtent(p: Project, floor: Floor) {
     ...floor.walls.flatMap(wallPolyline),
     ...floor.rooms.flatMap(roomPolyline),
     ...(floor.items ?? []).flatMap(itemCorners),
+    ...(floor.labels ?? []).flatMap(textLabelCorners),
     ...Object.values(p.placements).filter((pl) => pl.floorId === floor.id),
   ]);
 }
@@ -153,6 +168,42 @@ export function buildingExtent(p: Project, buildingId: string) {
   let box: ReturnType<typeof bboxOf> = null;
   for (const f of floorsOf(p, buildingId)) box = unionBBox(box, floorExtent(p, f));
   return box;
+}
+
+/** Ids split into floor geometry (walls, rooms, items, text labels) and device ieees (prefix stripped). */
+export function splitSelection(ids: string[]): { geom: string[]; devices: string[] } {
+  const geom: string[] = [];
+  const devices: string[] = [];
+  for (const id of ids) {
+    if (id.startsWith(DEVICE_PREFIX)) devices.push(id.slice(DEVICE_PREFIX.length));
+    else geom.push(id);
+  }
+  return { geom, devices };
+}
+
+/** The ieees whose device is placed on `floorId`. */
+function placedOn(p: Project, floorId: string, devices: string[]): string[] {
+  return devices.filter((ieee) => p.placements[ieee]?.floorId === floorId);
+}
+
+/** Bounding box of the selected walls (curves included), rooms, items, text labels and the
+ * selected devices placed on `floor`; null when none of `ids` is on the floor. */
+export function selectionBounds(p: Project, floor: Floor, ids: string[]): BBox | null {
+  const { geom, devices } = splitSelection(ids);
+  const set = new Set(geom);
+  return bboxOf([
+    ...floor.walls.filter((w) => set.has(w.id)).flatMap(wallPolyline),
+    ...floor.rooms.filter((r) => set.has(r.id)).flatMap(roomPolyline),
+    ...(floor.items ?? []).filter((it) => set.has(it.id)).flatMap(itemCorners),
+    ...(floor.labels ?? []).filter((l) => set.has(l.id)).flatMap((l) => textLabelCorners(l)), // plan 04
+    ...placedOn(p, floor.id, devices).map((ieee) => p.placements[ieee]),
+  ]);
+}
+
+/** True when rotating the selection changes something: any floor geometry, or two or more placed devices. */
+export function rotatableSelection(p: Project, floor: Floor, ids: string[]): boolean {
+  const { geom, devices } = splitSelection(ids);
+  return selectionBounds(p, floor, geom) !== null || placedOn(p, floor.id, devices).length >= 2;
 }
 
 /** Floors shown in the site view at a level: one per visible building that has it. */
@@ -240,7 +291,17 @@ export function addFloor(p: Project, name: string, buildingId: string): { projec
 }
 
 export function updateFloor(p: Project, floorId: string, patch: Partial<Omit<Floor, "id">>): Project {
-  const next = mapFloor(p, floorId, (f) => ({ ...f, ...patch }));
+  const next = mapFloor(p, floorId, (f) => {
+    const out = { ...f, ...patch };
+    if (patch.height !== undefined && patch.height < f.height) {
+      out.walls = out.walls.map((w) => {
+        if (w.height === undefined || w.height < patch.height!) return w;
+        const { height: _drop, ...rest } = w;
+        return rest;
+      });
+    }
+    return out;
+  });
   return { ...next, floors: sortFloors(next.floors) };
 }
 
@@ -289,6 +350,7 @@ export function duplicateFloor(p: Project, floorId: string): { project: Project;
         : {}),
     })),
     ...(src.items ? { items: src.items.map((it) => ({ ...it, id: newId() })) } : {}),
+    ...(src.labels ? { labels: src.labels.map((l) => ({ ...l, id: newId() })) } : {}),
   };
   return { project: { ...p, floors: sortFloors([...p.floors, copy]) }, floorId: copy.id };
 }
@@ -354,6 +416,26 @@ export function updateWalls(
   }));
 }
 
+/** Sets (number) or clears (undefined) the height of walls; a height at or above the floor's
+ * height clears it (full wall). Returns `p` itself when no wall changes. */
+export function setWallHeight(p: Project, floorId: string, ids: string[], height: number | undefined): Project {
+  const floor = getFloor(p, floorId);
+  if (!floor) return p;
+  const h = clampWallHeight(height, floor.height);
+  const set = new Set(ids);
+  let changed = false;
+  const walls = floor.walls.map((w) => {
+    if (!set.has(w.id) || w.height === h) return w;
+    changed = true;
+    if (h === undefined) {
+      const { height: _drop, ...rest } = w;
+      return rest;
+    }
+    return { ...w, height: h };
+  });
+  return changed ? mapFloor(p, floorId, (f) => ({ ...f, walls })) : p;
+}
+
 const freshOpenings = (openings: Opening[]): Opening[] => openings.map((o) => ({ ...o, id: newId() }));
 
 export function addOpening(
@@ -409,6 +491,32 @@ export function updateOpening(
       w.id === wallId && w.openings
         ? { ...w, openings: w.openings.map((o) => (o.id === openingId ? { ...o, ...patch } : o)) }
         : w,
+    ),
+  }));
+}
+
+/** Mirrors a door's leaf to the other side of its wall (`flip` absent ⇄ true). A plain
+ * opening (swing "none") or an unknown id returns `p` itself, so no empty undo step. */
+export function flipOpening(p: Project, floorId: string, wallId: string, openingId: string): Project {
+  const wall = getFloor(p, floorId)?.walls.find((w) => w.id === wallId);
+  const opening = wall?.openings?.find((o) => o.id === openingId);
+  if (!opening || opening.swing === "none") return p;
+  return mapFloor(p, floorId, (f) => ({
+    ...f,
+    walls: f.walls.map((w) =>
+      w.id !== wallId || !w.openings
+        ? w
+        : {
+            ...w,
+            openings: w.openings.map((o) => {
+              if (o.id !== openingId) return o;
+              if (o.flip) {
+                const { flip: _drop, ...rest } = o;
+                return rest;
+              }
+              return { ...o, flip: true };
+            }),
+          },
     ),
   }));
 }
@@ -531,22 +639,32 @@ export function removeRoofOpening(p: Project, floorId: string, roomId: string, o
 }
 
 /**
- * `p` reduced to what the RF worker reads: furniture, backgrounds, ghost references,
- * room labels and roofs are dropped so editing them doesn't trigger a recompute.
- * Returns `p` itself when there is nothing to strip.
+ * `p` reduced to what the RF worker reads: furniture, text labels, backgrounds, ghost references,
+ * room labels, roofs and door sides are dropped so editing them doesn't trigger a recompute.
+ * Wall heights are kept (half walls change attenuation). Returns `p` itself when there is
+ * nothing to strip.
  */
 export function rfProject(p: Project): Project {
   const roomExtra = (r: Room) => r.roof !== undefined || r.labelPos !== undefined;
+  const wallExtra = (w: Wall) => !!w.openings?.some((o) => o.flip !== undefined);
   const floorExtra = (f: Floor) =>
-    f.items !== undefined || f.background !== undefined || f.ghostFloorId !== undefined || f.rooms.some(roomExtra);
+    f.items !== undefined ||
+    f.labels !== undefined ||
+    f.background !== undefined ||
+    f.ghostFloorId !== undefined ||
+    f.rooms.some(roomExtra) ||
+    f.walls.some(wallExtra);
   if (!p.floors.some(floorExtra)) return p;
   return {
     ...p,
     floors: p.floors.map((f) => {
       if (!floorExtra(f)) return f;
-      const { items: _i, background: _b, ghostFloorId: _g, ...rest } = f;
+      const { items: _i, labels: _t, background: _b, ghostFloorId: _g, ...rest } = f;
       return {
         ...rest,
+        walls: f.walls.map((w) =>
+          wallExtra(w) ? { ...w, openings: w.openings!.map(({ flip: _f, ...o }) => o) } : w,
+        ),
         rooms: f.rooms.map((r) => {
           if (!roomExtra(r)) return r;
           const { roof: _r, labelPos: _l, ...room } = r;
@@ -570,6 +688,51 @@ export function updateItem(p: Project, floorId: string, id: string, patch: Parti
   }));
 }
 
+// ---------- text labels ----------
+
+/** Adds a free text label. Text is trimmed and capped, size clamped, rotation wrapped;
+ * returns `p` itself when the text is empty, the floor is unknown or the position isn't finite. */
+export function addTextLabel(p: Project, floorId: string, label: Omit<TextLabel, "id"> & { id?: string }): Project {
+  const text = cleanLabelText(label.text);
+  if (!text || !getFloor(p, floorId) || !Number.isFinite(label.x) || !Number.isFinite(label.y)) return p;
+  const next: TextLabel = {
+    id: label.id ?? newId(),
+    text,
+    x: label.x,
+    y: label.y,
+    size: clampTextSize(label.size),
+    rotation: wrapLabelRotation(label.rotation),
+  };
+  return mapFloor(p, floorId, (f) => ({ ...f, labels: [...(f.labels ?? []), next] }));
+}
+
+/** Patches a text label (sanitized like `addTextLabel`; non-finite numbers are ignored).
+ * Text that trims to "" removes the label. Returns `p` itself when nothing changes. */
+export function updateTextLabel(p: Project, floorId: string, id: string, patch: Partial<Omit<TextLabel, "id">>): Project {
+  const cur = getFloor(p, floorId)?.labels?.find((l) => l.id === id);
+  if (!cur) return p;
+  if (patch.text !== undefined && !cleanLabelText(patch.text)) return removeItems(p, floorId, [id]);
+  const finite = (v: number | undefined): v is number => v !== undefined && Number.isFinite(v);
+  const next: TextLabel = {
+    ...cur,
+    ...(patch.text !== undefined ? { text: cleanLabelText(patch.text) } : {}),
+    ...(finite(patch.x) ? { x: patch.x } : {}),
+    ...(finite(patch.y) ? { y: patch.y } : {}),
+    ...(finite(patch.size) ? { size: clampTextSize(patch.size) } : {}),
+    ...(finite(patch.rotation) ? { rotation: wrapLabelRotation(patch.rotation) } : {}),
+  };
+  if (
+    next.text === cur.text &&
+    next.x === cur.x &&
+    next.y === cur.y &&
+    next.size === cur.size &&
+    next.rotation === cur.rotation
+  ) {
+    return p;
+  }
+  return mapFloor(p, floorId, (f) => ({ ...f, labels: (f.labels ?? []).map((l) => (l.id === id ? next : l)) }));
+}
+
 export function moveRoomLabel(p: Project, floorId: string, id: string, pos: Pt | undefined): Project {
   return mapFloor(p, floorId, (f) => ({
     ...f,
@@ -587,19 +750,21 @@ export function moveRoomLabel(p: Project, floorId: string, id: string, pos: Pt |
 export function removeItems(p: Project, floorId: string, ids: string[]): Project {
   const set = new Set(ids);
   return mapFloor(p, floorId, (f) => {
-    const { items: _drop, ...rest } = f;
+    const { items: _drop, labels: _dropLabels, ...rest } = f;
     const items = (f.items ?? []).filter((it) => !set.has(it.id));
+    const labels = (f.labels ?? []).filter((l) => !set.has(l.id));
     return {
       ...rest,
       walls: f.walls.filter((w) => !set.has(w.id)),
       rooms: f.rooms.filter((r) => !set.has(r.id)),
       ...(items.length ? { items } : {}),
+      ...(labels.length ? { labels } : {}),
     };
   });
 }
 
 /**
- * Translate walls/rooms/items by delta. Endpoints of other walls that coincide with a
+ * Translate walls/rooms/items/text labels by delta. Endpoints of other walls that coincide with a
  * moved wall's endpoint follow, so connected walls stretch instead of tearing.
  */
 export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt): Project {
@@ -630,8 +795,106 @@ export function moveItems(p: Project, floorId: string, ids: string[], delta: Pt)
           : r,
       ),
       ...(f.items ? { items: f.items.map((it) => (set.has(it.id) ? { ...it, x: it.x + delta.x, y: it.y + delta.y } : it)) } : {}),
+      ...(f.labels ? { labels: f.labels.map((l) => (set.has(l.id) ? { ...l, x: l.x + delta.x, y: l.y + delta.y } : l)) } : {}),
     };
   });
+}
+
+/** Translate a whole selection: geometry through `moveItems`, devices placed on the floor by the same delta. */
+export function moveSelection(p: Project, floorId: string, ids: string[], delta: Pt): Project {
+  const { geom, devices } = splitSelection(ids);
+  let next = geom.length ? moveItems(p, floorId, geom, delta) : p;
+  for (const ieee of placedOn(next, floorId, devices)) {
+    const pl = next.placements[ieee];
+    next = updatePlacement(next, ieee, { x: pl.x + delta.x, y: pl.y + delta.y });
+  }
+  return next;
+}
+
+/** cos/sin of `deg`, exact for quarter turns so grid points stay on the grid. */
+function turn(deg: number): { cos: number; sin: number } {
+  switch (wrapDeg(deg)) {
+    case 0:
+      return { cos: 1, sin: 0 };
+    case 90:
+      return { cos: 0, sin: 1 };
+    case 180:
+      return { cos: -1, sin: 0 };
+    case 270:
+      return { cos: 0, sin: -1 };
+    default: {
+      const r = (deg * Math.PI) / 180;
+      return { cos: Math.cos(r), sin: Math.sin(r) };
+    }
+  }
+}
+
+function rotateRoom(r: Room, rot: (pt: Pt) => Pt, deg: number): Room {
+  return {
+    ...r,
+    points: r.points.map((pt) => rot(pt)),
+    ...(r.labelPos ? { labelPos: rot(r.labelPos) } : {}),
+    ...(r.curves ? { curves: r.curves.map((c) => (c ? rot(c) : null)) } : {}),
+    ...(r.roof
+      ? {
+          roof: {
+            ...r.roof,
+            ridgeAngleDeg: wrapDeg(r.roof.ridgeAngleDeg + deg),
+            ...(r.roof.openings ? { openings: r.roof.openings.map((o) => ({ ...o, points: o.points.map((pt) => rot(pt)) })) } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Rotate the selection by `deg` (clockwise on screen, like item rotation) around `center`:
+ * walls (ends, curve control), rooms (points, label, curves, ridge, skylights), items and text
+ * labels (position, rotation) and devices placed on the floor. Unselected walls sharing an
+ * endpoint with a rotated wall keep that end attached; openings keep their offsets.
+ * Returns `p` itself for an empty selection or a whole turn.
+ */
+export function rotateSelection(p: Project, floorId: string, ids: string[], center: Pt, deg: number): Project {
+  if (!ids.length || wrapDeg(deg) === 0) return p;
+  const { cos, sin } = turn(deg);
+  const rot = (pt: Pt): Pt => {
+    const dx = pt.x - center.x;
+    const dy = pt.y - center.y;
+    return { x: center.x + dx * cos - dy * sin, y: center.y + dx * sin + dy * cos };
+  };
+  const { geom, devices } = splitSelection(ids);
+  const set = new Set(geom);
+  let next = mapFloor(p, floorId, (f) => {
+    const anchors = f.walls.filter((w) => set.has(w.id)).flatMap((w) => [w.a, w.b]);
+    const anchored = (pt: Pt) => anchors.some((a) => dist(a, pt) < SAME_POINT);
+    return {
+      ...f,
+      walls: f.walls
+        .map((w) => {
+          if (set.has(w.id)) return { ...w, a: rot(w.a), b: rot(w.b), ...(w.curve ? { curve: rot(w.curve) } : {}) };
+          const fa = anchored(w.a);
+          const fb = anchored(w.b);
+          return fa || fb ? reshapeWall(w, fa ? rot(w.a) : w.a, fb ? rot(w.b) : w.b) : w;
+        })
+        .filter((w) => dist(w.a, w.b) > SAME_POINT),
+      rooms: f.rooms.map((r) => (set.has(r.id) ? rotateRoom(r, rot, deg) : r)),
+      ...(f.items
+        ? { items: f.items.map((it) => (set.has(it.id) ? { ...it, ...rot(it), rotation: wrapDeg(it.rotation + deg) } : it)) }
+        : {}),
+      ...(f.labels // plan 04
+        ? { labels: f.labels.map((l) => (set.has(l.id) ? { ...l, ...rot(l), rotation: wrapDeg(l.rotation + deg) } : l)) }
+        : {}),
+    };
+  });
+  for (const ieee of placedOn(next, floorId, devices)) next = updatePlacement(next, ieee, rot(next.placements[ieee]));
+  return next;
+}
+
+/** `rotateSelection` around the center of the selection's bounding box; `p` itself when nothing rotates. */
+export function rotateSelectionInPlace(p: Project, floorId: string, ids: string[], deg: number): Project {
+  const floor = getFloor(p, floorId);
+  if (!floor || !rotatableSelection(p, floor, ids)) return p;
+  return rotateSelection(p, floorId, ids, bboxCenter(selectionBounds(p, floor, ids)!), deg);
 }
 
 function moveRoomVertex(r: Room, i: number, to: Pt): Room {
@@ -672,6 +935,23 @@ export function moveVertex(p: Project, floorId: string, ref: VertexRef, to: Pt):
         .filter((w) => dist(w.a, w.b) > SAME_POINT),
     };
   });
+}
+
+/**
+ * Give a straight wall an exact length by moving end `b` along the wall's direction. Walls attached
+ * at `b` follow (same rule as dragging that vertex) and doors are refitted. Curved walls, unknown
+ * ids, an unchanged length and non-finite or too-short lengths return `p` unchanged.
+ */
+export function setWallLength(p: Project, floorId: string, wallId: string, length: number): Project {
+  const wall = getFloor(p, floorId)?.walls.find((w) => w.id === wallId);
+  if (!wall || wall.curve || !Number.isFinite(length) || length < MIN_WALL_LENGTH) return p;
+  const current = dist(wall.a, wall.b);
+  if (current <= SAME_POINT || Math.abs(current - length) < SAME_POINT) return p;
+  const k = length / current;
+  // strip float noise so 2.98 → 3 m lands on exactly 3
+  const r = (v: number) => Math.round(v * 1e9) / 1e9 + 0;
+  const to = { x: r(wall.a.x + (wall.b.x - wall.a.x) * k), y: r(wall.a.y + (wall.b.y - wall.a.y) * k) };
+  return moveVertex(p, floorId, { kind: "wall", id: wallId, end: "b" }, to);
 }
 
 // ---------- devices & settings ----------
@@ -715,10 +995,12 @@ function normOpening(raw: unknown): Opening | null {
   if (!Number.isFinite(offset) || offset < 0 || offset > 1) return null;
   if (!Number.isFinite(width) || width < MIN_OPENING_WIDTH) return null;
   const swing = o.swing === "left" || o.swing === "right" || o.swing === "none" ? o.swing : "right";
-  return { id: str(o.id, newId()), offset, width, material: isMaterialId(o.material) ? o.material : "wood", swing };
+  const opening: Opening = { id: str(o.id, newId()), offset, width, material: isMaterialId(o.material) ? o.material : "wood", swing };
+  if (o.flip === true) opening.flip = true;
+  return opening;
 }
 
-function normWall(raw: unknown): Wall | null {
+function normWall(raw: unknown, floorHeight: number): Wall | null {
   const w = obj(raw);
   if (!isPt(w.a) || !isPt(w.b) || dist(w.a, w.b) <= SAME_POINT) return null;
   const wall: Wall = {
@@ -729,6 +1011,8 @@ function normWall(raw: unknown): Wall | null {
     material: isMaterialId(w.material) ? w.material : "drywall",
   };
   if (isPt(w.curve)) wall.curve = { x: w.curve.x, y: w.curve.y };
+  const height = clampWallHeight(w.height, floorHeight);
+  if (height !== undefined) wall.height = height;
   const length = dist(wall.a, wall.b);
   const openings: Opening[] = [];
   if (Array.isArray(w.openings)) {
@@ -837,19 +1121,36 @@ function normItem(raw: unknown): Item | null {
   };
 }
 
+function normTextLabel(raw: unknown): TextLabel | null {
+  const l = obj(raw);
+  const text = typeof l.text === "string" ? cleanLabelText(l.text) : "";
+  const x = num(l.x, NaN);
+  const y = num(l.y, NaN);
+  if (!text || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return {
+    id: str(l.id, newId()),
+    text,
+    x,
+    y,
+    size: clampTextSize(num(l.size, DEFAULT_TEXT_SIZE)),
+    rotation: wrapLabelRotation(num(l.rotation, 0)),
+  };
+}
+
 function normFloor(raw: unknown, index: number): Floor | null {
   const f = obj(raw);
   if (typeof f.id !== "string" || !f.id) return null;
   const level = num(f.level, index);
+  const height = Math.max(1, num(f.height, DEFAULT_FLOOR_HEIGHT));
   const floor: Floor = {
     id: f.id,
     buildingId: str(f.buildingId, ""),
     name: str(f.name, `Floor ${index + 1}`),
     level,
     elevation: num(f.elevation, level * DEFAULT_FLOOR_HEIGHT),
-    height: Math.max(1, num(f.height, DEFAULT_FLOOR_HEIGHT)),
+    height,
     slab: isMaterialId(f.slab) ? (f.slab as MaterialId) : "slab_concrete",
-    walls: Array.isArray(f.walls) ? f.walls.map(normWall).filter((w): w is Wall => !!w) : [],
+    walls: Array.isArray(f.walls) ? f.walls.map((w) => normWall(w, height)).filter((w): w is Wall => !!w) : [],
     rooms: Array.isArray(f.rooms) ? f.rooms.map(normRoom).filter((r): r is Room => !!r) : [],
   };
   const bg = normBackground(f.background);
@@ -857,6 +1158,15 @@ function normFloor(raw: unknown, index: number): Floor | null {
   if (typeof f.ghostFloorId === "string" && f.ghostFloorId) floor.ghostFloorId = f.ghostFloorId;
   const items = Array.isArray(f.items) ? f.items.map(normItem).filter((it): it is Item => !!it) : [];
   if (items.length) floor.items = items;
+  const labels: TextLabel[] = [];
+  if (Array.isArray(f.labels)) {
+    for (const rawLabel of f.labels) {
+      if (labels.length >= MAX_LABELS_PER_FLOOR) break;
+      const parsed = normTextLabel(rawLabel);
+      if (parsed) labels.push(parsed);
+    }
+  }
+  if (labels.length) floor.labels = labels;
   return floor;
 }
 

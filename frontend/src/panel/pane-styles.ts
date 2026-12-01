@@ -17,6 +17,14 @@ export const paneStyles = css`
   .opening > .btn {
     justify-self: start;
   }
+  .opening > .btn.flip-side[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--zfp-accent) 16%, var(--zfp-surface-2));
+    color: var(--zfp-accent);
+  }
+  .side-arrow {
+    font-size: 15px;
+    line-height: 1;
+  }
   .opening + .opening {
     padding-top: 12px;
     border-top: 1px solid var(--zfp-divider);
@@ -71,6 +79,9 @@ export const paneStyles = css`
     color: var(--zfp-text);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+  }
+  .kv.selection-row {
+    align-items: center;
   }
   .material-swatch {
     display: flex;

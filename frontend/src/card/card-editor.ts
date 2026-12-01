@@ -2,7 +2,18 @@ import { html, LitElement, nothing } from "lit";
 import { FloorplanController } from "../data/controller";
 import type { HomeAssistant } from "../data/hass";
 import { translator, type I18nKey } from "../i18n";
-import { ALL_CARD_LAYERS, DEFAULT_CARD_LAYERS, type CardConfig } from "./zfp-card";
+import { CARD_LAYERS_VERSION, effectiveCardLayerList } from "../layers";
+import { ALL_CARD_LAYERS, type CardConfig } from "./zfp-card";
+
+/** The card config the editor saves for the form's value. */
+export function editorConfig(formValue: Record<string, unknown>, type: string): CardConfig {
+  const value = { ...formValue };
+  if (!value.floor) delete value.floor;
+  if (!value.title) delete value.title;
+  if (!value.building) delete value.building;
+  if (Array.isArray(value.layers)) value.layers_version = CARD_LAYERS_VERSION;
+  return { ...(value as unknown as CardConfig), type };
+}
 
 /** Visual editor for the card, built on Home Assistant's `ha-form`. */
 export class ZigbeeFloorplanCardEditor extends LitElement {
@@ -103,10 +114,11 @@ export class ZigbeeFloorplanCardEditor extends LitElement {
     };
     const data = {
       height: 420,
-      layers: DEFAULT_CARD_LAYERS,
       links: "tree",
       show_floor_tabs: true,
       ...this._config,
+      // pre-0.3.0 lists show "devices" checked, matching what the card draws
+      layers: effectiveCardLayerList(this._config.layers, this._config.layers_version),
       floor: this._config.floor ?? "",
       building: this._config.building ?? "",
     };
@@ -116,11 +128,7 @@ export class ZigbeeFloorplanCardEditor extends LitElement {
       .schema=${schema}
       .computeLabel=${(s: { name: string }) => t(labels[s.name])}
       @value-changed=${(e: CustomEvent<{ value: Record<string, unknown> }>) => {
-        const value = { ...e.detail.value };
-        if (!value.floor) delete value.floor;
-        if (!value.title) delete value.title;
-        if (!value.building) delete value.building;
-        this._config = { ...(value as unknown as CardConfig), type: this._config.type };
+        this._config = editorConfig(e.detail.value, this._config.type);
         this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: this._config }, bubbles: true, composed: true }));
       }}
     ></ha-form>`;

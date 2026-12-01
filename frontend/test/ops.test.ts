@@ -15,6 +15,7 @@ import {
   addWalls,
   createProject,
   duplicateFloor,
+  flipOpening,
   moveItems,
   moveRoomLabel,
   moveVertex,
@@ -32,6 +33,8 @@ import {
   setRoomEdgeCurve,
   setRoomRoof,
   setWallCurve,
+  setWallHeight,
+  setWallLength,
   unplaceDevice,
   updateFloor,
   updateOpening,
@@ -1116,5 +1119,224 @@ describe("roof", () => {
     expect("openings" in normalizeProject(raw).floors[0].rooms[0].roof!).toBe(false);
     raw.floors[0].rooms[0].roof.shape = "dome";
     expect(normalizeProject(raw).floors[0].rooms[0].roof).toBeUndefined();
+  });
+});
+
+describe("updateFloor wall heights", () => {
+  it("drops wall heights at or above a lowered floor height, so raising it again keeps them full", () => {
+    const b = addBuilding(createProject(), "House");
+    const f = addFloor(b.project, "Ground", b.buildingId);
+    const w = (y: number) => ({ a: { x: 0, y }, b: { x: 5, y }, thickness: 0.1, material: "brick" as const });
+    const { project, ids } = addWalls(f.project, f.floorId, [w(0), w(1)]);
+    let next = setWallHeight(project, f.floorId, [ids[0]], 2.5);
+    next = setWallHeight(next, f.floorId, [ids[1]], 1);
+    next = updateFloor(next, f.floorId, { height: 2 });
+    const walls = next.floors[0].walls;
+    expect("height" in walls[0]).toBe(false);
+    expect(walls[1].height).toBe(1);
+    next = updateFloor(next, f.floorId, { height: 3 });
+    expect("height" in next.floors[0].walls[0]).toBe(false);
+    expect(next.floors[0].walls[1].height).toBe(1);
+  });
+});
+
+describe("setWallLength", () => {
+  function withWalls(walls: { a: { x: number; y: number }; b: { x: number; y: number } }[]) {
+    const { project, floorId } = withFloor();
+    const res = addWalls(project, floorId, walls.map((w) => ({ ...w, thickness: 0.15, material: "brick" as const })));
+    return { project: res.project, floorId, ids: res.ids };
+  }
+
+  it("moves end b along the wall to the exact length", () => {
+    const { project, floorId, ids } = withWalls([{ a: p(0, 0), b: p(2.98, 0) }]);
+    const next = setWallLength(project, floorId, ids[0], 3);
+    expect(next.floors[0].walls[0].a).toEqual(p(0, 0));
+    expect(next.floors[0].walls[0].b).toEqual(p(3, 0));
+  });
+
+  it("keeps the direction of a diagonal wall", () => {
+    const { project, floorId, ids } = withWalls([{ a: p(1, 1), b: p(4, 5) }]);
+    expect(setWallLength(project, floorId, ids[0], 10).floors[0].walls[0].b).toEqual(p(7, 9));
+  });
+
+  it("walls attached at b follow; walls at a stay", () => {
+    const { project, floorId, ids } = withWalls([
+      { a: p(0, 0), b: p(2.98, 0) },
+      { a: p(2.98, 0), b: p(2.98, 2) },
+      { a: p(0, 2), b: p(0, 0) },
+    ]);
+    const walls = setWallLength(project, floorId, ids[0], 3).floors[0].walls;
+    expect(walls[1].a).toEqual(p(3, 0));
+    expect(walls[1].b).toEqual(p(2.98, 2));
+    expect(walls[2]).toEqual(project.floors[0].walls[2]);
+  });
+
+  it("refits doors, keeping their distance from a", () => {
+    const { project, floorId, ids } = withWalls([{ a: p(0, 0), b: p(5, 0) }]);
+    const { project: p1 } = addOpening(project, floorId, ids[0], 0.2);
+    const o = setWallLength(p1, floorId, ids[0], 4).floors[0].walls[0].openings!;
+    expect(o[0].offset).toBeCloseTo(0.25);
+  });
+
+  it("returns the same project for curved walls, unknown ids, unchanged or hostile lengths", () => {
+    const { project, floorId, ids } = withWalls([{ a: p(0, 0), b: p(4, 0) }]);
+    const curved = setWallCurve(project, floorId, ids[0], p(2, 2));
+    expect(setWallLength(curved, floorId, ids[0], 6)).toBe(curved);
+    expect(setWallLength(project, floorId, "nope", 6)).toBe(project);
+    expect(setWallLength(project, "nofloor", ids[0], 6)).toBe(project);
+    expect(setWallLength(project, floorId, ids[0], 4)).toBe(project);
+    for (const bad of [Number.NaN, Infinity, -Infinity, 0, -2, 0.001]) {
+      expect(setWallLength(project, floorId, ids[0], bad)).toBe(project);
+    }
+  });
+});
+
+describe("half walls", () => {
+  const raw = (height: unknown, floorHeight = 2.7) => ({
+    version: 1,
+    buildings: [{ id: "b", name: "B" }],
+    floors: [{
+      id: "f", buildingId: "b", name: "G", level: 0, elevation: 0, height: floorHeight, slab: "slab_concrete", rooms: [],
+      walls: [{ id: "w", a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick", height }],
+    }],
+    placements: {},
+  });
+  const loaded = (height: unknown, floorHeight?: number) => normalizeProject(raw(height, floorHeight)).floors[0].walls[0];
+
+  it("normalize keeps a valid height", () => {
+    expect(loaded(1.2).height).toBe(1.2);
+  });
+
+  it("normalize clamps tiny and negative heights to 0.1 m", () => {
+    expect(loaded(0.01).height).toBe(0.1);
+    expect(loaded(-3).height).toBe(0.1);
+  });
+
+  it("normalize drops heights at or above the floor height", () => {
+    expect("height" in loaded(2.7)).toBe(false);
+    expect("height" in loaded(50)).toBe(false);
+  });
+
+  it("normalize caps heights at 20 m on very tall floors", () => {
+    expect(loaded(50, 30).height).toBe(20);
+  });
+
+  it("normalize drops hostile heights without throwing", () => {
+    for (const v of ["1", null, true, {}, [], NaN, Infinity]) expect("height" in loaded(v)).toBe(false);
+  });
+
+  it("old projects without wall heights load unchanged", () => {
+    const old = raw(undefined);
+    delete (old.floors[0].walls[0] as Record<string, unknown>).height;
+    const wall = normalizeProject(JSON.parse(JSON.stringify(old))).floors[0].walls[0];
+    expect(wall).toEqual({ id: "w", a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick" });
+  });
+
+  it("setWallHeight sets, clamps and clears heights on every listed wall", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [
+      { a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick" },
+      { a: p(4, 0), b: p(4, 4), thickness: 0.1, material: "brick" },
+      { a: p(4, 4), b: p(0, 4), thickness: 0.1, material: "brick" },
+    ]);
+    const p2 = setWallHeight(p1, floorId, ids.slice(0, 2), 1);
+    expect(p2.floors[0].walls.map((w) => w.height)).toEqual([1, 1, undefined]);
+    expect("height" in p2.floors[0].walls[2]).toBe(false);
+    expect(setWallHeight(p2, floorId, [ids[0]], 0.01).floors[0].walls[0].height).toBe(0.1);
+    const cleared = setWallHeight(p2, floorId, ids, undefined);
+    expect(cleared.floors[0].walls.every((w) => !("height" in w))).toBe(true);
+    // at or above the floor's height (2.7) is a full wall
+    const full = setWallHeight(p2, floorId, [ids[0]], 3);
+    expect("height" in full.floors[0].walls[0]).toBe(false);
+    expect(full.floors[0].walls[1].height).toBe(1);
+  });
+
+  it("setWallHeight returns the same project when nothing changes (no empty undo step)", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick" }]);
+    expect(setWallHeight(p1, floorId, ids, undefined)).toBe(p1);
+    const p2 = setWallHeight(p1, floorId, ids, 1.2);
+    expect(setWallHeight(p2, floorId, ids, 1.2)).toBe(p2);
+    expect(setWallHeight(p2, "nope", ids, 1)).toBe(p2);
+  });
+
+  it("moving and duplicating keep a wall's height", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick" }]);
+    const p2 = setWallHeight(p1, floorId, ids, 1);
+    expect(moveItems(p2, floorId, ids, p(1, 1)).floors[0].walls[0].height).toBe(1);
+    const dup = duplicateFloor(p2, floorId);
+    expect(dup.project.floors.find((f) => f.id === dup.floorId)!.walls[0].height).toBe(1);
+  });
+
+  it("rfProject carries wall heights to the RF worker", () => {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(4, 0), thickness: 0.1, material: "brick" }]);
+    const p2 = setWallHeight(p1, floorId, ids, 1);
+    expect(rfProject(p2)).toBe(p2);
+    const withItem = addItem(p2, floorId, "sofa", p(1, 1), "Sofa").project;
+    expect(rfProject(withItem).floors[0].walls[0].height).toBe(1);
+  });
+});
+
+describe("door opening side", () => {
+  function withDoor(swing: "left" | "right" | "none" = "right") {
+    const { project, floorId } = withFloor();
+    const { project: p1, ids } = addWalls(project, floorId, [{ a: p(0, 0), b: p(5, 0), thickness: 0.1, material: "brick" }]);
+    const { project: p2, id } = addOpening(p1, floorId, ids[0], 0.5, { swing });
+    return { project: p2, floorId, wallId: ids[0], openingId: id! };
+  }
+
+  it("flipOpening toggles the side and drops the key when back to default", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    const once = flipOpening(project, floorId, wallId, openingId);
+    expect(once.floors[0].walls[0].openings![0].flip).toBe(true);
+    const twice = flipOpening(once, floorId, wallId, openingId);
+    expect("flip" in twice.floors[0].walls[0].openings![0]).toBe(false);
+    expect(project.floors[0].walls[0].openings![0]).not.toHaveProperty("flip");
+  });
+
+  it("flipOpening is one undo step and a no-op for plain openings and unknown ids", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    const h = new History(project);
+    h.push(flipOpening(h.present, floorId, wallId, openingId));
+    expect(h.undo()).toBe(project);
+    const plain = withDoor("none");
+    expect(flipOpening(plain.project, plain.floorId, plain.wallId, plain.openingId)).toBe(plain.project);
+    expect(flipOpening(project, floorId, wallId, "nope")).toBe(project);
+  });
+
+  it("normalize keeps flip: true and drops anything else", () => {
+    const raw = (flip: unknown) => ({
+      version: 1,
+      buildings: [{ id: "b", name: "B" }],
+      floors: [{
+        id: "f", buildingId: "b", name: "G", level: 0, rooms: [],
+        walls: [{ id: "w", a: p(0, 0), b: p(5, 0), thickness: 0.1, material: "brick",
+          openings: [{ id: "o", offset: 0.5, width: 0.9, material: "wood", swing: "left", flip }] }],
+      }],
+      placements: {},
+    });
+    const opening = (flip: unknown) => normalizeProject(raw(flip)).floors[0].walls[0].openings![0];
+    expect(opening(true).flip).toBe(true);
+    for (const v of [false, "true", 1, null, {}, undefined]) expect("flip" in opening(v)).toBe(false);
+    expect(opening(undefined)).toEqual({ id: "o", offset: 0.5, width: 0.9, material: "wood", swing: "left" });
+  });
+
+  it("refitting a door keeps its side", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    const flipped = flipOpening(project, floorId, wallId, openingId);
+    const moved = updateWalls(flipped, floorId, [wallId], { b: p(7, 0) });
+    expect(moved.floors[0].walls[0].openings![0].flip).toBe(true);
+  });
+
+  it("rfProject strips flip (the RF model never reads it)", () => {
+    const { project, floorId, wallId, openingId } = withDoor();
+    expect(rfProject(project)).toBe(project);
+    const flipped = flipOpening(project, floorId, wallId, openingId);
+    const rf = rfProject(flipped);
+    expect("flip" in rf.floors[0].walls[0].openings![0]).toBe(false);
+    expect(rf.floors[0].walls[0].openings![0]).toEqual(project.floors[0].walls[0].openings![0]);
+    expect(flipped.floors[0].walls[0].openings![0].flip).toBe(true);
   });
 });

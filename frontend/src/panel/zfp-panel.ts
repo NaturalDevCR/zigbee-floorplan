@@ -1,11 +1,14 @@
 import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { repeat } from "lit/directives/repeat.js";
 import "../canvas/zfp-canvas";
-import { DEFAULT_LAYERS, type Layers, type SiteView, type ZfpCanvas } from "../canvas/zfp-canvas";
+import type { SiteView, ZfpCanvas } from "../canvas/zfp-canvas";
+import { normalizeLayers, type Layers } from "../layers";
+import { readSnapPrefs } from "../canvas/snapping";
 import { DEVICE_PREFIX, type ToolId } from "../canvas/tools";
 import { prepareImage } from "../data/api";
 import { FloorplanController, type Notice } from "../data/controller";
 import type { HomeAssistant } from "../data/hass";
-import { dist } from "../geometry";
+import { clampWallHeight, dist } from "../geometry";
 import { relativeTime, translator, type I18nKey, type Translate } from "../i18n";
 import { ITEM_CATALOG, ITEM_TYPES } from "../items";
 import { WALL_MATERIALS, materialDb } from "../materials";
@@ -22,6 +25,7 @@ import {
   removeFloor,
   removeOpening,
   removeRoofOpening,
+  rotateSelectionInPlace,
   setRoomRoof,
   siteLevels,
   updateBuilding,
@@ -34,6 +38,8 @@ import {
   updatePlacement,
   updateRoom,
   updateSettings,
+  updateTextLabel,
+  setWallLength,
   updateWalls,
   rfProject,
 } from "../project/ops";
@@ -54,6 +60,7 @@ import {
   mdiDownload,
   mdiFitToScreenOutline,
   mdiFloorPlan,
+  mdiFormatText,
   mdiHandBackRightOutline,
   mdiLayersOutline,
   mdiMenu,
@@ -79,13 +86,14 @@ import {
   mdiOfficeBuildingOutline,
   mdiAlertOutline,
   mdiSync,
+  mdiClose,
 } from "../ui/icons";
 import { controls, tokens } from "../ui/styles";
-import { getTopology } from "../topology";
 import { isStaleBundle } from "../version";
 import "../ui/toast";
 import type { ZfpToast } from "../ui/toast";
 import { paneStyles } from "./pane-styles";
+import { loadUnlinkedDismissed, overlayNotices, saveUnlinkedDismissed, type OverlayNotice } from "./notices";
 import {
   renderBuildingsPane,
   renderCoveragePane,
@@ -104,7 +112,11 @@ interface Prefs {
   linkMode: "tree" | "all";
   wallMaterial: MaterialId;
   wallThickness: number;
+  /** null = full height */
+  wallHeight: number | null;
   gridSize: number;
+  snapGrid?: boolean;
+  snapObjects?: boolean;
   mode: "view" | "edit";
   view?: { site: boolean; buildingId: string | null; floorId: string | null; level: number };
 }
@@ -146,12 +158,16 @@ export class ZigbeeFloorplanPanel extends LitElement {
     _buildingMenu: { state: true },
     _wallMaterial: { state: true },
     _wallThickness: { state: true },
+    _wallHeight: { state: true },
     _itemType: { state: true },
     _gridSize: { state: true },
+    _snapGrid: { state: true },
+    _snapObjects: { state: true },
     _highlight: { state: true },
     _search: { state: true },
     _menu: { state: true },
     _layersOpen: { state: true },
+    _unlinkedDismissed: { state: true },
     _tick: { state: true },
   };
 
@@ -175,12 +191,17 @@ export class ZigbeeFloorplanPanel extends LitElement {
   declare _buildingMenu: boolean;
   declare _wallMaterial: MaterialId;
   declare _wallThickness: number;
+  declare _wallHeight: number | undefined;
   declare _itemType: ItemType;
   declare _gridSize: number;
+  declare _snapGrid: boolean;
+  declare _snapObjects: boolean;
   declare _highlight: string | null;
   declare _search: string;
   declare _menu: boolean;
   declare _layersOpen: boolean;
+  /** "no link data" notice closed this session (sessionStorage) */
+  declare _unlinkedDismissed: boolean;
   declare _tick: number;
 
   private ctrl?: FloorplanController;
@@ -201,7 +222,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._buildingMenu = false;
     this._mode = prefs.mode ?? "view";
     this._tool = "select";
-    this._layers = { ...DEFAULT_LAYERS, ...prefs.layers };
+    this._layers = normalizeLayers(prefs.layers);
     this._linkMode = prefs.linkMode ?? "tree";
     this._selection = [];
     this._placing = null;
@@ -211,12 +232,17 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._imageUrls = {};
     this._wallMaterial = prefs.wallMaterial ?? "brick";
     this._wallThickness = prefs.wallThickness ?? 0.15;
+    this._wallHeight = clampWallHeight(prefs.wallHeight, Infinity);
     this._itemType = "chair";
     this._gridSize = prefs.gridSize ?? 0.25;
+    const snap = readSnapPrefs(prefs);
+    this._snapGrid = snap.snapGrid;
+    this._snapObjects = snap.snapObjects;
     this._highlight = null;
     this._search = "";
     this._menu = false;
     this._layersOpen = false;
+    this._unlinkedDismissed = loadUnlinkedDismissed();
     this._tick = 0;
   }
 
@@ -299,6 +325,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       ...(getFloor(ctrl.project, this._floorId)?.walls.map((w) => w.id) ?? []),
       ...(getFloor(ctrl.project, this._floorId)?.rooms.map((r) => r.id) ?? []),
       ...(getFloor(ctrl.project, this._floorId)?.items?.map((it) => it.id) ?? []),
+      ...(getFloor(ctrl.project, this._floorId)?.labels?.map((l) => l.id) ?? []),
       ...Object.keys(ctrl.project.placements).map((i) => DEVICE_PREFIX + i),
       ...(ctrl.network?.devices.map((d) => DEVICE_PREFIX + d.ieee) ?? []),
     ]);
@@ -370,14 +397,6 @@ export class ZigbeeFloorplanPanel extends LitElement {
     if ((ev as CustomEvent<string>).detail === "connected") void this.ctrl?.refreshInfo();
   };
 
-  private renderUpdateBar(): TemplateResult | typeof nothing {
-    if (!isStaleBundle(this.ctrl?.info?.frontend_hash)) return nothing;
-    return html`<div class="update-bar" role="status">
-      ${icon(mdiSync, 18)}<span>${this.t("banner.update")}</span>
-      <button class="btn small primary" @click=${() => location.reload()}>${this.t("action.reload")}</button>
-    </div>`;
-  }
-
   private get toast(): ZfpToast | null {
     return this.renderRoot.querySelector("zfp-toast");
   }
@@ -396,7 +415,10 @@ export class ZigbeeFloorplanPanel extends LitElement {
       linkMode: this._linkMode,
       wallMaterial: this._wallMaterial,
       wallThickness: this._wallThickness,
+      wallHeight: this._wallHeight ?? null,
       gridSize: this._gridSize,
+      snapGrid: this._snapGrid,
+      snapObjects: this._snapObjects,
       mode: this._mode,
       view: { site: this._site, buildingId: this._buildingId, floorId: this._floorId, level: this._level },
     });
@@ -502,6 +524,17 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._tool = tool;
     this._placing = null;
   }
+
+  /** After the Text tool drops a label: back to Select with the label's text field focused. */
+  private onTextPlaced = async (): Promise<void> => {
+    this.setTool("select");
+    this._tab = "inspector";
+    this._drawer = true;
+    await this.updateComplete;
+    const input = this.renderRoot.querySelector<HTMLInputElement>("input.text-label-input");
+    input?.focus();
+    input?.select();
+  };
 
   private selectedDevice(): string | null {
     const d = this._selection.find((s) => s.startsWith(DEVICE_PREFIX));
@@ -677,9 +710,17 @@ export class ZigbeeFloorplanPanel extends LitElement {
     this._drawer = true;
   }
 
+  /** Placing or locating a device needs the devices layer visible. */
+  private revealDevices(): void {
+    if (this._layers.devices) return;
+    this._layers = { ...this._layers, devices: true };
+    this.persistPrefs();
+  }
+
   private locate(ieee: string): void {
     const pl = this.project.placements[ieee];
     if (!pl) return;
+    this.revealDevices();
     if (!this.isDisplayed(ieee)) this.setFloor(pl.floorId);
     this._highlight = ieee;
     this.updateComplete.then(() => this.canvas?.centerOnDevice(ieee));
@@ -720,7 +761,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       return;
     }
     if (mod || ev.altKey) return;
-    const tools: Record<string, ToolId> = { v: "select", w: "wall", r: "room", d: "door", i: "item", m: "measure", h: "pan", c: "calibrate" };
+    const tools: Record<string, ToolId> = { v: "select", w: "wall", r: "room", d: "door", i: "item", t: "text", m: "measure", h: "pan", c: "calibrate" };
     if (editing && tools[key]) {
       if (key === "c" && !getFloor(this.project, this._floorId)?.background) return;
       this.setTool(tools[key]);
@@ -751,16 +792,14 @@ export class ZigbeeFloorplanPanel extends LitElement {
     return html`
       <div class="app ${this.narrow ? "narrow" : ""}">
         ${this.renderHeader()}
-        ${this.renderUpdateBar()}
         <div class="body ${showDrawer ? "with-drawer" : ""} ${railed ? "editing" : ""}">
           ${railed ? this.renderRail() : nothing}
           <main class="stage">
             ${hasView ? this.renderCanvas() : this.renderEmpty()}
-            ${hasView ? this.renderOverlays() : nothing}
+            ${this.renderOverlays(hasView)}
           </main>
           ${showDrawer ? this.renderDrawer() : nothing}
         </div>
-        <zfp-toast></zfp-toast>
         <zfp-dialog></zfp-dialog>
       </div>
     `;
@@ -916,6 +955,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       ${tool("room", mdiVectorPolygon, "tool.room", "R")}
       ${tool("door", mdiDoor, "tool.door", "D", !floor)}
       ${tool("item", mdiSofaOutline, "tool.item", "I", !floor)}
+      ${tool("text", mdiFormatText, "tool.text", "T", !floor)}
       ${tool("measure", mdiRuler, "tool.measure", "M")}
       ${tool("calibrate", mdiRulerSquareCompass, "tool.calibrate", "C", !floor?.background)}
       ${tool("pan", mdiHandBackRightOutline, "tool.pan", "H")}
@@ -942,8 +982,11 @@ export class ZigbeeFloorplanPanel extends LitElement {
       .t=${this.t}
       .wallMaterial=${this._wallMaterial}
       .wallThickness=${this._wallThickness}
+      .wallHeight=${this._wallHeight}
       .itemType=${this._itemType}
       .gridSize=${this._gridSize}
+      .snapGrid=${this._snapGrid}
+      .snapObjects=${this._snapObjects}
       .highlight=${this._highlight}
       .editHint=${!!this.ctrl?.canEdit && this._mode === "view"}
       @zfp-edit-hint=${() => this.toast?.show(this.t("hint.switch_to_edit"))}
@@ -953,78 +996,131 @@ export class ZigbeeFloorplanPanel extends LitElement {
         if (e.detail.ids.length && this.canEdit) this._tab = "inspector";
       }}
       @zfp-device-click=${(e: CustomEvent<{ ieee: string }>) => this.openDevice(e.detail.ieee)}
-      @zfp-placed=${() => (this._placing = null)}
+      @zfp-placed=${(e: CustomEvent<{ ieee: string | null }>) => {
+        this._placing = null;
+        if (e.detail.ieee) this.revealDevices();
+      }}
+      @zfp-text-placed=${this.onTextPlaced}
       @zfp-calibrate=${this.onCalibrate}
       @zfp-open-building=${(e: CustomEvent<{ id: string }>) => this.setBuilding(e.detail.id)}
     ></zfp-canvas>`;
   }
 
-  private renderOverlays(): TemplateResult {
+  private renderOverlays(hasView: boolean): TemplateResult {
     const t = this.t;
     const ctrl = this.ctrl!;
     const net = ctrl.network;
-    const banners: TemplateResult[] = [];
-    if (net === null || (!net.devices.length && net.bridge_online === null)) {
-      banners.push(html`<div class="banner warn">${icon(mdiAlertOutline, 18)} ${t("banner.no_data", { topic: ctrl.info?.base_topic ?? "zigbee2mqtt" })}</div>`);
-    } else if (net.bridge_online === false) {
-      banners.push(html`<div class="banner bad">${icon(mdiAlertOutline, 18)} ${t("banner.bridge_offline")}</div>`);
-    } else if (!net.links.length && net.scan.status !== "scanning" && ctrl.info?.is_admin && net.devices.length) {
-      banners.push(html`<div class="banner">${icon(mdiRadar, 18)} ${t("banner.scan_hint")}
-        <button class="btn small primary" @click=${() => this.scan()}>${t("action.scan")}</button></div>`);
-    } else if (net.links.length && net.scan.status !== "scanning") {
-      const topo = getTopology(net);
-      const unlinked = net.devices.filter((d) => d.type !== "Coordinator" && topo.uplink.get(d.ieee) === null).length;
-      if (unlinked) {
-        banners.push(html`<div class="banner warn">${icon(mdiAlertOutline, 18)}
-          ${unlinked === 1 ? t("banner.unlinked_one") : t("banner.unlinked", { n: unlinked })}
-          ${ctrl.info?.is_admin
-            ? html`<button class="btn small primary" @click=${() => this.scan()}>${t("action.scan")}</button>`
-            : nothing}</div>`);
-      }
+    const notices = overlayNotices({
+      network: net,
+      isAdmin: !!ctrl.info?.is_admin,
+      staleBundle: isStaleBundle(ctrl.info?.frontend_hash),
+      unlinkedDismissed: this._unlinkedDismissed,
+      planVisible: hasView,
+    });
+    const hint = !hasView
+      ? null
+      : this._placing
+        ? t("hint.place", { name: net?.devices.find((d) => d.ieee === this._placing)?.name ?? "" })
+        : this.canEdit
+          ? this._site
+            ? t("hint.site")
+            : t(`hint.${this._tool === "image" ? "pan" : this._tool}` as I18nKey)
+          : null;
+    const toolOptions =
+      hasView &&
+      this.canEdit &&
+      !this._site &&
+      (this._tool === "wall" || this._tool === "room" || this._tool === "select" || this._tool === "item" || this._tool === "text" || this._tool === "measure");
+    const layersOpen = hasView && this._layersOpen;
+    // One grid over the plan, so nothing floating can overlap:
+    // top [left controls | notices | right controls], bottom [scale bar | toasts + hint | zoom].
+    return html`<div class="overlay">
+      <div class="overlay-grid">
+        <div class="ov-left ${layersOpen ? "layers-open" : ""}">
+          ${hasView
+            ? html`<div class="ov-controls">
+                  <button class="fab ${this._layersOpen ? "active" : ""}" aria-expanded=${this._layersOpen}
+                    @click=${() => (this._layersOpen = !this._layersOpen)}>
+                    ${icon(mdiLayersOutline, 18)}<span>${t("layers.title")}</span></button>
+                  ${toolOptions ? this.renderToolOptions() : nothing}
+                </div>
+                ${layersOpen ? this.renderLayers() : nothing}`
+            : nothing}
+        </div>
+        <div class="ov-notices" role="status">
+          ${repeat(notices, (n) => n.id, (n) => this.renderNotice(n))}
+        </div>
+        <div class="ov-right">
+          ${hasView && !this._drawer
+            ? html`<button class="fab drawer-toggle" @click=${() => (this._drawer = true)}>
+                ${icon(mdiDevices, 18)}<span>${t("tab.devices")}</span></button>`
+            : nothing}
+        </div>
+        <div class="ov-scale" aria-hidden="true"></div>
+        <div class="ov-messages">
+          <zfp-toast></zfp-toast>
+          ${hint && !this.narrow ? html`<div class="hint-pill">${hint}</div>` : nothing}
+        </div>
+        <div class="ov-zoom">
+          ${hasView
+            ? html`<div class="zoom">
+                <button class="icon-btn" title=${t("action.zoom_in")} @click=${() => this.canvas?.zoomBy(1.3)}>${icon(mdiPlus)}</button>
+                <button class="icon-btn" title=${t("action.zoom_out")} @click=${() => this.canvas?.zoomBy(1 / 1.3)}>${icon(mdiMinus)}</button>
+                <button class="icon-btn" title="${t("action.fit")} (F)" @click=${() => this.canvas?.fit()}>${icon(mdiFitToScreenOutline)}</button>
+              </div>`
+            : nothing}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  private renderNotice(n: OverlayNotice): TemplateResult {
+    const t = this.t;
+    const ctrl = this.ctrl!;
+    const scan = ctrl.info?.is_admin
+      ? html`<button class="btn small primary" @click=${() => this.scan()}>${t("action.scan")}</button>`
+      : nothing;
+    switch (n.id) {
+      case "update":
+        return html`<div class="banner accent">${icon(mdiSync, 18)}<span class="text">${t("banner.update")}</span>
+          <button class="btn small primary" @click=${() => location.reload()}>${t("action.reload")}</button></div>`;
+      case "no_data":
+        return html`<div class="banner warn">${icon(mdiAlertOutline, 18)}
+          <span class="text">${t("banner.no_data", { topic: ctrl.info?.base_topic ?? "zigbee2mqtt" })}</span></div>`;
+      case "bridge_offline":
+        return html`<div class="banner bad">${icon(mdiAlertOutline, 18)}<span class="text">${t("banner.bridge_offline")}</span></div>`;
+      case "scan_hint":
+        return html`<div class="banner">${icon(mdiRadar, 18)}<span class="text">${t("banner.scan_hint")}</span>${scan}</div>`;
+      case "unlinked":
+        return html`<div class="banner warn">${icon(mdiAlertOutline, 18)}
+          <span class="text">${n.count === 1 ? t("banner.unlinked_one") : t("banner.unlinked", { n: n.count ?? 0 })}</span>
+          ${scan}
+          <button class="icon-btn dismiss" title=${t("banner.dismiss")} aria-label=${t("banner.dismiss")}
+            @click=${() => this.dismissUnlinked()}>${icon(mdiClose, 16)}</button></div>`;
     }
-    const hint = this._placing
-      ? t("hint.place", { name: net?.devices.find((d) => d.ieee === this._placing)?.name ?? "" })
-      : this.canEdit
-        ? this._site
-          ? t("hint.site")
-          : t(`hint.${this._tool === "image" ? "pan" : this._tool}` as I18nKey)
-        : null;
-    return html`
-      <div class="top-left">
-        <button class="fab ${this._layersOpen ? "active" : ""}" @click=${() => (this._layersOpen = !this._layersOpen)}>
-          ${icon(mdiLayersOutline, 18)}<span>${t("layers.title")}</span></button>
-        ${this._layersOpen ? this.renderLayers() : nothing}
-        ${this.canEdit && !this._site && (this._tool === "wall" || this._tool === "room" || this._tool === "select" || this._tool === "item")
-          ? this.renderToolOptions()
-          : nothing}
-      </div>
-      <div class="banners">${banners}</div>
-      <div class="zoom">
-        <button class="icon-btn" title=${t("action.zoom_in")} @click=${() => this.canvas?.zoomBy(1.3)}>${icon(mdiPlus)}</button>
-        <button class="icon-btn" title=${t("action.zoom_out")} @click=${() => this.canvas?.zoomBy(1 / 1.3)}>${icon(mdiMinus)}</button>
-        <button class="icon-btn" title="${t("action.fit")} (F)" @click=${() => this.canvas?.fit()}>${icon(mdiFitToScreenOutline)}</button>
-      </div>
-      ${!this._drawer
-        ? html`<button class="fab drawer-toggle" @click=${() => (this._drawer = true)}>
-            ${icon(mdiDevices, 18)}<span>${t("tab.devices")}</span></button>`
-        : nothing}
-      ${hint && !this.narrow ? html`<div class="hint-pill">${hint}</div>` : nothing}
-    `;
+  }
+
+  private dismissUnlinked(): void {
+    this._unlinkedDismissed = true;
+    saveUnlinkedDismissed();
   }
 
   private renderLayers(): TemplateResult {
     const t = this.t;
-    const toggle = (key: keyof Layers, label: I18nKey) =>
-      html`<label class="layer-row"><span>${t(label)}</span>
-        <input type="checkbox" .checked=${this._layers[key]} @change=${(e: Event) => {
+    // links and suggestions are drawn between devices: no devices, nothing to toggle
+    const toggle = (key: keyof Layers, label: I18nKey, disabled = false) =>
+      html`<label class="layer-row ${disabled ? "disabled" : ""}"><span>${t(label)}</span>
+        <input type="checkbox" .checked=${this._layers[key]} ?disabled=${disabled} @change=${(e: Event) => {
           this._layers = { ...this._layers, [key]: (e.target as HTMLInputElement).checked };
           this.persistPrefs();
         }} /></label>`;
     return html`<div class="popover">
       ${toggle("heatmap", "layers.heatmap")}
-      ${toggle("links", "layers.links")}
+      ${toggle("devices", "layers.devices")}
+      ${toggle("links", "layers.links", !this._layers.devices)}
+      ${toggle("suggestions", "layers.suggestions", !this._layers.devices)}
       ${toggle("labels", "layers.labels")}
-      ${toggle("suggestions", "layers.suggestions")}
+      ${toggle("measurements", "layers.measurements")}
       ${toggle("background", "layers.background")}
       ${toggle("ghost", "layers.ghost_floor")}
       ${toggle("roof", "layers.roof")}
@@ -1058,7 +1154,18 @@ export class ZigbeeFloorplanPanel extends LitElement {
               this.persistPrefs();
             }}>
               ${[0.08, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4].map((v) => html`<option value=${v} ?selected=${v === this._wallThickness}>${v * 100} cm</option>`)}
-            </select>`
+            </select>
+            <input class="tool-num" type="number" min="0.1" max="20" step="0.1"
+              title=${t("inspector.wall_height")} aria-label=${t("inspector.wall_height")}
+              placeholder=${t("inspector.wall_full")}
+              .value=${this._wallHeight === undefined ? "" : String(this._wallHeight)}
+              @change=${(e: Event) => {
+                const input = e.target as HTMLInputElement;
+                const raw = input.value.trim();
+                this._wallHeight = raw === "" ? undefined : clampWallHeight(parseFloat(raw), Infinity);
+                input.value = this._wallHeight === undefined ? "" : String(this._wallHeight);
+                this.persistPrefs();
+              }} />`
         : nothing}
       ${this._tool === "item"
         ? html`<div class="item-palette">
@@ -1067,7 +1174,17 @@ export class ZigbeeFloorplanPanel extends LitElement {
               @click=${() => (this._itemType = type)}>${icon(ITEM_CATALOG[type].icon, 20)}</button>`)}
           </div>`
         : nothing}
-      <select title="Grid" @change=${(e: Event) => {
+      <button class="snap-toggle ${this._snapGrid ? "active" : ""}" aria-pressed=${this._snapGrid ? "true" : "false"}
+        title=${t("snap.grid_title")} @click=${() => {
+          this._snapGrid = !this._snapGrid;
+          this.persistPrefs();
+        }}>${t("snap.grid")}</button>
+      <button class="snap-toggle ${this._snapObjects ? "active" : ""}" aria-pressed=${this._snapObjects ? "true" : "false"}
+        title=${t("snap.objects_title")} @click=${() => {
+          this._snapObjects = !this._snapObjects;
+          this.persistPrefs();
+        }}>${t("snap.objects")}</button>
+      <select title=${t("snap.grid_size")} @change=${(e: Event) => {
         this._gridSize = parseFloat((e.target as HTMLSelectElement).value);
         this.persistPrefs();
       }}>
@@ -1115,12 +1232,15 @@ export class ZigbeeFloorplanPanel extends LitElement {
       activeTool: this._tool,
       edit: this.edit,
       editWalls: (ids, patch) => this.edit((p) => updateWalls(p, fid, ids, patch)),
+      setWallLength: (id, length) => this.edit((p) => setWallLength(p, fid, id, length)),
       editOpening: (wallId, openingId, patch) => this.edit((p) => updateOpening(p, fid, wallId, openingId, patch)),
       removeOpening: (wallId, openingId) => this.edit((p) => removeOpening(p, fid, wallId, openingId)),
       editRoom: (id, patch) => this.edit((p) => updateRoom(p, fid, id, patch)),
       editRoof: (roomId, roof) => this.edit((p) => setRoomRoof(p, fid, roomId, roof)),
       removeSkylight: (roomId, id) => this.edit((p) => removeRoofOpening(p, fid, roomId, id)),
       editItem: (id, patch) => this.edit((p) => updateItem(p, fid, id, patch)),
+      rotateSelection: (deg) => this.edit((p) => rotateSelectionInPlace(p, fid, this._selection, deg)),
+      editTextLabel: (id, patch) => this.edit((p) => updateTextLabel(p, fid, id, patch)),
       editPlacement: (ieee, patch) => this.edit((p) => updatePlacement(p, ieee, patch)),
       editFloor: (patch) => this.edit((p) => updateFloor(p, fid, patch)),
       setGhostFloor: (ghostFloorId) => this.edit((p) => setGhostFloor(p, fid, ghostFloorId)),
@@ -1129,6 +1249,7 @@ export class ZigbeeFloorplanPanel extends LitElement {
       openDevice: (ieee) => this.openDevice(ieee),
       startPlacing: (ieee) => {
         this._placing = ieee;
+        this.revealDevices();
         if (this.narrow) this._drawer = false;
       },
       unplace: (ieee) => this.edit((p) => unplaceDevice(p, ieee)),
@@ -1159,7 +1280,10 @@ export class ZigbeeFloorplanPanel extends LitElement {
     const tab = tabs.some(([id]) => id === this._tab) ? this._tab : "devices";
     return html`<aside class="drawer"
       @zfp-locate=${(e: CustomEvent<{ ieee: string }>) => this.locate(e.detail.ieee)}
-      @zfp-place=${(e: CustomEvent<{ ieee: string }>) => (this._placing = e.detail.ieee)}
+      @zfp-place=${(e: CustomEvent<{ ieee: string }>) => {
+        this._placing = e.detail.ieee;
+        this.revealDevices();
+      }}
       @zfp-unplace=${(e: CustomEvent<{ ieee: string }>) => {
         this.edit((p) => unplaceDevice(p, e.detail.ieee));
         this._selection = [];
@@ -1221,6 +1345,10 @@ export class ZigbeeFloorplanPanel extends LitElement {
           box-shadow: var(--zfp-shadow-lg);
           z-index: 8;
           overflow: hidden;
+        }
+        /* the drawer floats over the plan's right side: keep the overlay (zoom, toggle, messages) beside it */
+        .app:not(.narrow) .body.with-drawer .overlay {
+          right: min(348px, calc(100% - 160px));
         }
       }
       .topbar {
@@ -1545,16 +1673,148 @@ export class ZigbeeFloorplanPanel extends LitElement {
         position: absolute;
         inset: 0;
       }
-      .top-left {
+      /* Everything floating over the plan lives in one grid so nothing can overlap:
+         top [left controls | notices | right controls], bottom [scale bar | toasts + hint | zoom].
+         The grid lets clicks through to the plan; only the controls themselves take them. */
+      .overlay {
         position: absolute;
-        top: 12px;
-        left: 12px;
+        inset: 0;
+        z-index: 3;
+        pointer-events: none;
+        container: zfp-overlay / inline-size;
+      }
+      .overlay-grid {
+        box-sizing: border-box;
+        height: 100%;
+        display: grid;
+        grid-template-columns: auto minmax(240px, 1fr) auto;
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        grid-template-areas:
+          "left notices right"
+          ". . ."
+          "scale messages zoom";
+        gap: 8px 12px;
+        padding: 12px 12px 16px;
+      }
+      .ov-left {
+        grid-area: left;
+        position: relative;
         display: flex;
+        flex-direction: column;
         align-items: flex-start;
         gap: 8px;
-        z-index: 4;
+        min-width: 0;
+      }
+      /* the layers menu (230px + 2×8px padding) drops below the button: keep it inside this column */
+      .ov-left.layers-open {
+        min-width: 246px;
+      }
+      .ov-controls {
+        display: flex;
         flex-wrap: wrap;
-        max-width: calc(100% - 24px);
+        align-items: flex-start;
+        gap: 8px;
+        max-width: 100%;
+      }
+      .ov-notices {
+        grid-area: notices;
+        display: grid;
+        justify-items: center;
+        align-content: start;
+        gap: 8px;
+        min-width: 0;
+      }
+      .ov-right {
+        grid-area: right;
+        display: flex;
+        justify-content: flex-end;
+        align-items: flex-start;
+      }
+      /* keeps the canvas's own scale bar (bottom-left, drawn by zfp-canvas) clear of the messages */
+      .ov-scale {
+        grid-area: scale;
+        width: 120px;
+      }
+      .ov-messages {
+        grid-area: messages;
+        display: grid;
+        justify-items: center;
+        align-content: end;
+        min-width: 0;
+      }
+      .ov-messages zfp-toast {
+        justify-self: stretch;
+        min-width: 0;
+      }
+      .ov-zoom {
+        grid-area: zoom;
+        display: flex;
+        justify-content: flex-end;
+        align-items: flex-end;
+      }
+      .ov-controls > *,
+      .ov-right > *,
+      .popover,
+      .banner,
+      .zoom {
+        pointer-events: auto;
+      }
+      /* Collapsed overlay (HA narrow layout, or a plan too slim for three columns): one column —
+         controls share the first row, notices and messages take the full width, zoom stays at the
+         bottom-right so it doesn't move when a toast appears. */
+      .narrow .overlay-grid {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+        grid-template-areas:
+          "left right"
+          "notices notices"
+          ". ."
+          "messages messages"
+          "scale zoom";
+      }
+      .narrow .ov-scale {
+        width: auto;
+      }
+      /* the narrow tool rail floats over the plan's bottom edge while editing */
+      .narrow .body.editing .overlay-grid {
+        padding-bottom: 84px;
+      }
+      /* the bottom sheet covers the plan: keep toasts and notices above it, hide zoom under it */
+      .narrow .body.with-drawer .overlay {
+        z-index: 9;
+      }
+      .narrow .body.with-drawer .ov-zoom {
+        visibility: hidden;
+      }
+      .narrow .ov-left.layers-open {
+        min-width: 0;
+      }
+      /* in one column the layers menu pushes the notices down instead of covering them */
+      .narrow .popover {
+        position: static;
+        max-height: 50vh;
+      }
+      @container zfp-overlay (max-width: 759px) {
+        .overlay-grid {
+          grid-template-columns: minmax(0, 1fr) auto;
+          grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+          grid-template-areas:
+            "left right"
+            "notices notices"
+            ". ."
+            "messages messages"
+            "scale zoom";
+        }
+        .ov-scale {
+          width: auto;
+        }
+        .ov-left.layers-open {
+          min-width: 0;
+        }
+        .ov-left .popover {
+          position: static;
+          max-height: 50vh;
+        }
       }
       .fab {
         display: inline-flex;
@@ -1580,6 +1840,8 @@ export class ZigbeeFloorplanPanel extends LitElement {
         top: 44px;
         left: 0;
         width: 230px;
+        max-height: min(60vh, 480px);
+        overflow-y: auto;
         padding: 8px;
         border-radius: 14px;
         background: var(--zfp-surface);
@@ -1600,6 +1862,13 @@ export class ZigbeeFloorplanPanel extends LitElement {
       }
       .layer-row:hover {
         background: var(--zfp-surface-2);
+      }
+      .layer-row.disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .layer-row.disabled:hover {
+        background: none;
       }
       .segmented.full {
         display: flex;
@@ -1639,33 +1908,60 @@ export class ZigbeeFloorplanPanel extends LitElement {
         font-size: 13px;
         padding: 0 8px;
       }
-      .banners {
-        position: absolute;
-        top: 12px;
-        left: 50%;
-        transform: translateX(-50%);
-        display: grid;
-        gap: 8px;
-        z-index: 3;
-        width: max-content;
-        max-width: calc(100% - 280px);
+      .tool-options input.tool-num {
+        height: 28px;
+        width: 84px;
+        box-sizing: border-box;
+        border-radius: 14px;
+        border: none;
+        background: var(--zfp-surface-2);
+        color: inherit;
+        font-size: 13px;
+        padding: 0 10px;
       }
-      .narrow .banners {
-        top: 58px;
-        max-width: calc(100% - 24px);
+      .snap-toggle {
+        height: 28px;
+        border-radius: 14px;
+        border: none;
+        padding: 0 10px;
+        font: inherit;
+        font-size: 13px;
+        white-space: nowrap;
+        cursor: pointer;
+        background: var(--zfp-surface-2);
+        color: var(--zfp-text-2);
+      }
+      .snap-toggle.active {
+        background: var(--zfp-accent-soft);
+        color: var(--zfp-accent);
+        font-weight: 600;
       }
       .banner {
         display: flex;
         align-items: center;
         gap: 10px;
+        max-width: 100%;
+        box-sizing: border-box;
         padding: 6px 8px 6px 14px;
         min-height: 36px;
-        box-sizing: border-box;
         border-radius: 18px;
         background: var(--zfp-surface);
         box-shadow: var(--zfp-shadow);
         font-size: 13px;
+        line-height: 1.35;
         animation: drop 0.2s var(--zfp-ease);
+      }
+      .banner > .icon,
+      .banner > .btn,
+      .banner > .icon-btn {
+        flex: none;
+      }
+      /* long (Spanish) notices wrap inside their pill instead of growing past the cell */
+      .banner .text {
+        flex: 1 1 auto;
+        min-width: 0;
+        padding: 3px 0;
+        overflow-wrap: break-word;
       }
       .banner.warn {
         color: var(--zfp-warning);
@@ -1673,31 +1969,30 @@ export class ZigbeeFloorplanPanel extends LitElement {
       .banner.bad {
         color: var(--zfp-error);
       }
+      .banner.accent {
+        background: var(--zfp-accent);
+        color: var(--zfp-on-accent);
+        box-shadow: var(--zfp-shadow-lg);
+      }
+      .banner.accent .btn.primary {
+        background: var(--zfp-on-accent);
+        color: var(--zfp-accent);
+      }
+      .banner .dismiss {
+        width: 28px;
+        height: 28px;
+        color: inherit;
+      }
       .zoom {
-        position: absolute;
-        right: 12px;
-        bottom: 16px;
         display: grid;
         border-radius: 14px;
         background: var(--zfp-surface);
         box-shadow: var(--zfp-shadow);
-        z-index: 3;
         padding: 2px;
       }
-      .narrow .zoom {
-        bottom: 84px;
-      }
-      .drawer-toggle {
-        position: absolute;
-        right: 12px;
-        top: 12px;
-        z-index: 3;
-      }
       .hint-pill {
-        position: absolute;
-        bottom: 16px;
-        left: 50%;
-        transform: translateX(-50%);
+        max-width: 100%;
+        box-sizing: border-box;
         padding: 8px 16px;
         border-radius: 18px;
         background: color-mix(in srgb, var(--zfp-surface) 92%, transparent);
@@ -1706,10 +2001,8 @@ export class ZigbeeFloorplanPanel extends LitElement {
         font-size: 12.5px;
         color: var(--zfp-text-2);
         white-space: nowrap;
-        max-width: calc(100% - 200px);
         overflow: hidden;
         text-overflow: ellipsis;
-        z-index: 2;
         pointer-events: none;
       }
       .drawer {
@@ -1829,28 +2122,6 @@ export class ZigbeeFloorplanPanel extends LitElement {
         padding: 0 22px;
         border-radius: 22px;
         font-size: 15px;
-      }
-      .update-bar {
-        position: absolute;
-        top: calc(var(--header-height, 56px) + 12px);
-        left: 50%;
-        transform: translateX(-50%);
-        z-index: 25;
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 6px 6px 6px 14px;
-        border-radius: 20px;
-        background: var(--zfp-accent);
-        color: var(--zfp-on-accent);
-        box-shadow: var(--zfp-shadow-lg);
-        font-size: 14px;
-        white-space: nowrap;
-        animation: drop 0.2s var(--zfp-ease);
-      }
-      .update-bar .btn.primary {
-        background: var(--zfp-on-accent);
-        color: var(--zfp-accent);
       }
       .loading,
       .center-msg {

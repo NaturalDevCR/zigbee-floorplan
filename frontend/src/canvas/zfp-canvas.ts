@@ -1,25 +1,32 @@
 import { css, html, LitElement, nothing, svg, type PropertyValues, type SVGTemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import {
+  add,
   bboxOf,
   dist,
   distToSegment,
   doorSymbol,
+  halfWallAxis,
+  halfWallHeight,
   lerp,
   pointInPolygon,
   polygonArea,
   roomLabelAnchor,
   roomPolyline,
   unionBBox,
+  wallHeightLabel,
   wallPolyline,
-  wallSegmentsExcludingOpenings,
 } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
-import { ITEM_CATALOG, itemCorners, itemRotateHandle } from "../items";
+import { ITEM_CATALOG, itemCorners } from "../items";
+import { textLabelAt, textLabelCorners, textLabelShown, textLabelWidth } from "../text-labels";
 import { MATERIALS } from "../materials";
+import { DEFAULT_LAYERS, type Layers } from "../layers";
+import { wallDimension } from "../measurements";
+import { facesWithoutRoom, floorFaces, interiorPoint } from "../wall-faces";
 import type { RfResult } from "../rf/engine";
 import type { Suggestion } from "../rf/suggest";
-import { buildingExtent, floorsOf, moveRoomLabel, updateBuilding } from "../project/ops";
+import { buildingExtent, floorsOf, moveRoomLabel, rotatableSelection, selectionBounds, updateBuilding } from "../project/ops";
 import { roofLines } from "../roof";
 import type { Building, Floor, ItemType, MaterialId, NetworkState, Opening, Project, Pt, Room, Wall, ZDevice, ZLink } from "../types";
 import {
@@ -32,9 +39,10 @@ import {
   visibleLinks,
 } from "../ui/device-style";
 import { getTopology, isRoute } from "../topology";
+import { cachedWallOutlines, outlinePath, wallBodyClass, wallCenterPath } from "../wall-joins";
 import { mdiBatteryAlertVariantOutline, mdiHelpCircleOutline, mdiPlus } from "../ui/icons";
 import { tokens } from "../ui/styles";
-import { snapPoint, type SnapResult } from "./snapping";
+import { gridPoint, gridSteps, snapContextFor, snapPoint, type SnapOptions, type SnapResult } from "./snapping";
 import {
   createTool,
   curveEdge,
@@ -42,6 +50,8 @@ import {
   DEVICE_PREFIX,
   placeAt,
   ridgeHandle,
+  selectionRotateHandle,
+  shapeEditTarget,
   type CurveRef,
   type Hit,
   type Tool,
@@ -63,25 +73,7 @@ const roomPath = (r: Room): string => {
 
 const wallPath = (w: Wall): string => `M${w.a.x} ${w.a.y} Q${w.curve!.x} ${w.curve!.y} ${w.b.x} ${w.b.y}`;
 
-export interface Layers {
-  heatmap: boolean;
-  links: boolean;
-  labels: boolean;
-  background: boolean;
-  suggestions: boolean;
-  ghost: boolean;
-  roof: boolean;
-}
-
-export const DEFAULT_LAYERS: Layers = {
-  heatmap: true,
-  links: true,
-  labels: true,
-  background: true,
-  suggestions: true,
-  ghost: true,
-  roof: true,
-};
+export { DEFAULT_LAYERS, type Layers } from "../layers";
 
 export const DEVICE_DRAG_TYPE = "application/x-zigbee-floorplan-device";
 
@@ -101,7 +93,8 @@ interface ViewLayer {
 const BUILDING_PAD = 0.6;
 
 const DEVICE_R = 15;
-const SNAP_PX = 10;
+/** screen pixels within which vertex / wall / axis snaps engage */
+const SNAP_PX = 8;
 const HIT_PAD_PX = 6;
 
 /**
@@ -126,8 +119,11 @@ export class ZfpCanvas extends LitElement {
     t: { attribute: false },
     wallMaterial: { attribute: false },
     wallThickness: { attribute: false },
+    wallHeight: { attribute: false },
     itemType: { attribute: false },
     gridSize: { attribute: false },
+    snapGrid: { attribute: false },
+    snapObjects: { attribute: false },
     highlight: { attribute: false },
     editHint: { attribute: false },
     _vp: { state: true },
@@ -153,8 +149,14 @@ export class ZfpCanvas extends LitElement {
   declare t: Translate;
   declare wallMaterial: MaterialId;
   declare wallThickness: number;
+  /** meters for new walls; undefined = full height */
+  declare wallHeight: number | undefined;
   declare itemType: ItemType;
   declare gridSize: number;
+  /** "Grilla" toggle: grid points, grid-line crossings and the axis lock */
+  declare snapGrid: boolean;
+  /** "Objetos" toggle: wall ends, room corners and wall bodies */
+  declare snapObjects: boolean;
   declare highlight: string | null;
   /** user could edit but is in view mode: hint when they try to drag */
   declare editHint: boolean;
@@ -198,8 +200,11 @@ export class ZfpCanvas extends LitElement {
     this.t = (k: I18nKey) => k;
     this.wallMaterial = "brick";
     this.wallThickness = 0.15;
+    this.wallHeight = undefined;
     this.itemType = "chair";
     this.gridSize = 0.25;
+    this.snapGrid = true;
+    this.snapObjects = true;
     this.highlight = null;
     this.editHint = false;
     this._vp = { scale: 40, tx: 0, ty: 0 };
@@ -364,7 +369,12 @@ export class ZfpCanvas extends LitElement {
   private contentBox() {
     let box: ReturnType<typeof bboxOf> = null;
     for (const { floor: f, dx, dy } of this.viewLayers()) {
-      const pts = [...f.walls.flatMap(wallPolyline), ...f.rooms.flatMap(roomPolyline), ...(f.items ?? []).flatMap(itemCorners)];
+      const pts = [
+        ...f.walls.flatMap(wallPolyline),
+        ...f.rooms.flatMap(roomPolyline),
+        ...(f.items ?? []).flatMap(itemCorners),
+        ...(f.labels ?? []).flatMap(textLabelCorners),
+      ];
       pts.push(...Object.values(this.shown.placements).filter((p) => p.floorId === f.id));
       if (f.background && this.layers.background && f.background.visible) {
         const bg = f.background;
@@ -437,7 +447,7 @@ export class ZfpCanvas extends LitElement {
     if (changed.has("rf")) void this.refreshHeat();
     if (
       changed.has("_vp") || changed.has("rf") || changed.has("layers") || changed.has("floorId") ||
-      changed.has("gridSize") || changed.has("site") || changed.has("project")
+      changed.has("gridSize") || changed.has("snapGrid") || changed.has("site") || changed.has("project")
     ) {
       this.drawBase();
     }
@@ -489,22 +499,22 @@ export class ZfpCanvas extends LitElement {
     const vp = this._vp;
     const [r, g, b] = this.textRgb();
 
-    // grid: minor lines at grid spacing (when legible), majors every meter / 5 m
-    const minorStep = [this.gridSize, 0.5, 1, 2, 5, 10].find((s) => s * vp.scale >= 9) ?? 10;
-    const majorStep = minorStep < 1 ? 1 : minorStep * 5;
+    // grid: minor lines at the snap step (or the next legible multiple of it), majors every meter / 5× minor
+    const { minor: minorStep, major: majorStep } = gridSteps(this.gridSize, vp.scale);
     const tl = toWorld(vp, { x: 0, y: 0 });
     const br = toWorld(vp, { x: this.size.w, y: this.size.h });
     const lines = (step: number, alpha: number) => {
       ctx.strokeStyle = `rgba(${r},${g},${b},${alpha})`;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      for (let x = Math.floor(tl.x / step) * step; x <= br.x; x += step) {
-        const sx = Math.round(x * vp.scale + vp.tx) + 0.5;
+      // index-based so long runs don't accumulate float error and drift off the snap points
+      for (let i = Math.floor(tl.x / step); i * step <= br.x; i++) {
+        const sx = Math.round(i * step * vp.scale + vp.tx) + 0.5;
         ctx.moveTo(sx, 0);
         ctx.lineTo(sx, this.size.h);
       }
-      for (let y = Math.floor(tl.y / step) * step; y <= br.y; y += step) {
-        const sy = Math.round(y * vp.scale + vp.ty) + 0.5;
+      for (let i = Math.floor(tl.y / step); i * step <= br.y; i++) {
+        const sy = Math.round(i * step * vp.scale + vp.ty) + 0.5;
         ctx.moveTo(0, sy);
         ctx.lineTo(this.size.w, sy);
       }
@@ -553,15 +563,25 @@ export class ZfpCanvas extends LitElement {
       get wallThickness() {
         return self.wallThickness;
       },
+      get wallHeight() {
+        return self.wallHeight;
+      },
       get itemType() {
         return self.itemType;
       },
       get gridSize() {
         return self.gridSize;
       },
+      get devicesHidden() {
+        return !self.layers.devices;
+      },
+      get labelsVisible() {
+        return self.layers.labels;
+      },
       world: (ev) => this.eventWorld(ev),
       toScreen: (p) => toScreen(this._vp, p),
       snap: (raw, opts) => this.snap(raw, opts),
+      snapGrid: (pt, free) => this.gridSnap(pt, free),
       hitTest: (ev) => this.hitTest(ev),
       commit: (fn) => this.emit("zfp-commit", { fn }),
       select: (ids) => {
@@ -592,30 +612,38 @@ export class ZfpCanvas extends LitElement {
     return toWorld(this._vp, this.eventPoint(ev));
   }
 
-  private snap(raw: Pt, opts: { anchor?: Pt | null; exclude?: Pt[]; free?: boolean; gridOnly?: boolean } = {}): SnapResult {
-    const f = this.floor;
-    const vertices = f ? [...f.walls.flatMap((w) => [w.a, w.b]), ...f.rooms.flatMap((r) => r.points)] : [];
-    return snapPoint(raw, {
-      grid: this.gridSize,
-      vertices: opts.gridOnly ? [] : vertices,
-      walls: opts.gridOnly ? [] : (f?.walls.filter((w) => !w.curve) ?? []),
-      tolerance: SNAP_PX / this._vp.scale,
-      anchor: opts.anchor ?? null,
-      angleStep: 15,
-      disabled: opts.free,
-      exclude: opts.exclude,
-    });
+  private snap(raw: Pt, opts: SnapOptions = {}): SnapResult {
+    // snap against the committed floor: a preview would offer a dragged vertex's own last position
+    const floor = this.project?.floors.find((f) => f.id === this.floorId);
+    return snapPoint(
+      raw,
+      snapContextFor(
+        floor,
+        { grid: this.gridSize, tolerance: SNAP_PX / this._vp.scale, gridOn: this.snapGrid, objectsOn: this.snapObjects },
+        opts,
+      ),
+    );
+  }
+
+  /** Grid point for a device / furniture center; free with Shift or when "Grilla" is off. */
+  private gridSnap(pt: Pt, free: boolean): Pt {
+    return free || !this.snapGrid ? pt : gridPoint(pt, this.gridSize);
   }
 
   private hitTest(ev: { clientX: number; clientY: number }, includeGeometry = this.editable): Hit | null {
     const s = this.eventPoint(ev);
     const w = toWorld(this._vp, s);
-    let best: { ieee: string; d: number } | null = null;
-    for (const [ieee, { pt }] of this.viewPositions()) {
-      const d = dist(toScreen(this._vp, pt), s);
-      if (d <= DEVICE_R + 4 && (!best || d < best.d)) best = { ieee, d };
+    const knob = includeGeometry ? this.rotateKnob() : null;
+    if (knob && dist(knob.knob, s) <= 8) return { kind: "selrotate" };
+    // hidden devices can't be clicked or dragged
+    if (this.layers.devices) {
+      let best: { ieee: string; d: number } | null = null;
+      for (const [ieee, { pt }] of this.viewPositions()) {
+        const d = dist(toScreen(this._vp, pt), s);
+        if (d <= DEVICE_R + 4 && (!best || d < best.d)) best = { ieee, d };
+      }
+      if (best) return { kind: "device", ieee: best.ieee };
     }
-    if (best) return { kind: "device", ieee: best.ieee };
     if (this.site) {
       // labels first: they sit above the footprint and open the building
       for (const fp of [...this.footprints()].reverse()) {
@@ -636,18 +664,16 @@ export class ZfpCanvas extends LitElement {
     if (!f || !includeGeometry) return null;
 
     const handleTol = 8;
-    for (const wall of f.walls) {
-      if (!this.selection.includes(wall.id)) continue;
+    const shape = shapeEditTarget(f, this.selection);
+    if (shape?.kind === "wall") {
       for (const end of ["a", "b"] as const) {
-        if (dist(toScreen(this._vp, wall[end]), s) <= handleTol) {
-          return { kind: "vertex", ref: { kind: "wall", id: wall.id, end }, pt: wall[end] };
+        if (dist(toScreen(this._vp, shape.wall[end]), s) <= handleTol) {
+          return { kind: "vertex", ref: { kind: "wall", id: shape.wall.id, end }, pt: shape.wall[end] };
         }
       }
-    }
-    for (const room of f.rooms) {
-      if (!this.selection.includes(room.id)) continue;
-      const i = room.points.findIndex((p) => dist(toScreen(this._vp, p), s) <= handleTol);
-      if (i >= 0) return { kind: "vertex", ref: { kind: "room", id: room.id, index: i }, pt: room.points[i] };
+    } else if (shape?.kind === "room") {
+      const i = shape.room.points.findIndex((p) => dist(toScreen(this._vp, p), s) <= handleTol);
+      if (i >= 0) return { kind: "vertex", ref: { kind: "room", id: shape.room.id, index: i }, pt: shape.room.points[i] };
     }
     // room-edge ◆ handles come after door handles so a door under a selected room's edge stays draggable
     const curveRefs = this.selectedCurveRefs(f);
@@ -663,10 +689,6 @@ export class ZfpCanvas extends LitElement {
     for (const room of this.ridgeRooms(f)) {
       const h = ridgeHandle(room, this._vp.scale);
       if (h && dist(toScreen(this._vp, h), s) <= handleTol) return { kind: "ridge", roomId: room.id };
-    }
-    for (const it of f.items ?? []) {
-      if (!this.selection.includes(it.id)) continue;
-      if (dist(toScreen(this._vp, itemRotateHandle(it, this._vp.scale)), s) <= handleTol) return { kind: "rotate", id: it.id };
     }
     if (this.doorHandlesShown) {
       for (const wall of f.walls) {
@@ -690,6 +712,10 @@ export class ZfpCanvas extends LitElement {
           return { kind: "label", roomId: room.id };
         }
       }
+    }
+    if (this.layers.labels) {
+      const textId = textLabelAt(f.labels ?? [], w, this._vp.scale);
+      if (textId) return { kind: "text", id: textId };
     }
     const items = f.items ?? [];
     for (let i = items.length - 1; i >= 0; i--) {
@@ -729,10 +755,11 @@ export class ZfpCanvas extends LitElement {
     return fp ? (layers.find((l) => l.building.id === fp.building.id) ?? null) : null;
   }
 
-  private placeAtView(ieee: string, pt: Pt): boolean {
+  private placeAtView(ieee: string, pt: Pt, free: boolean): boolean {
     const layer = this.layerAt(pt);
     if (!layer) return false;
-    const local = { x: pt.x - layer.dx, y: pt.y - layer.dy };
+    // snap in the floor's own coordinates so the center lands on that floor's grid
+    const local = this.gridSnap({ x: pt.x - layer.dx, y: pt.y - layer.dy }, free);
     this.emit("zfp-commit", { fn: (p: Project) => placeAt(p, ieee, layer.floor.id, local) });
     return true;
   }
@@ -754,7 +781,7 @@ export class ZfpCanvas extends LitElement {
 
     if (this.placing && ev.button === 0) {
       const ieee = this.placing;
-      if (this.placeAtView(ieee, this.eventWorld(ev))) {
+      if (this.placeAtView(ieee, this.eventWorld(ev), ev.shiftKey)) {
         this.emit("zfp-placed", { ieee });
         this._ghost = null;
       }
@@ -967,7 +994,7 @@ export class ZfpCanvas extends LitElement {
     this._ghost = null;
     if (!ieee || !this.editable) return;
     ev.preventDefault();
-    if (!this.placeAtView(ieee, this.eventWorld(ev))) return;
+    if (!this.placeAtView(ieee, this.eventWorld(ev), ev.shiftKey)) return;
     this.emit("zfp-placed", { ieee });
   };
 
@@ -1029,15 +1056,19 @@ export class ZfpCanvas extends LitElement {
                     ${this.renderRoofs(l.floor)}
                     ${this.renderWalls(l.floor)}
                     ${this.renderItems(l.floor)}
+                    ${this.renderTextLabels(l.floor)}
                   </g>`,
                 )}
               </g>
               ${this.renderFootprints()}
-              ${this.layers.links ? this.renderLinks(devices) : nothing}
-              ${this.layers.labels ? layers.map((l) => this.renderRoomLabels(l.floor, l.dx, l.dy)) : nothing}
+              ${this.layers.devices && this.layers.links ? this.renderLinks(devices) : nothing}
+              ${this.layers.labels || this.layers.measurements
+                ? layers.map((l) => this.renderRoomLabels(l.floor, l.dx, l.dy, this.layers.labels, this.layers.measurements))
+                : nothing}
+              ${this.layers.measurements ? layers.map((l) => this.renderMeasurements(l.floor, l.dx, l.dy)) : nothing}
               ${f && !this.site ? this.renderSelectionHandles(f) : nothing}
-              ${this.layers.suggestions ? this.renderSuggestions() : nothing}
-              ${this.renderDevices(devices)}
+              ${this.layers.devices && this.layers.suggestions ? this.renderSuggestions() : nothing}
+              ${this.layers.devices ? this.renderDevices(devices) : nothing}
               ${this.renderGhost(devices)}
               ${this.activeTool ? this.activeTool.overlay(this.host()) : nothing}`
             : nothing}
@@ -1102,6 +1133,27 @@ export class ZfpCanvas extends LitElement {
     });
   }
 
+  /** Free text in world units (scales with zoom); a surface-colored halo keeps it legible over walls. */
+  private renderTextLabels(f: Floor) {
+    if (!this.layers.labels) return nothing;
+    const scale = this._vp.scale;
+    const labels = (f.labels ?? []).filter((l) => textLabelShown(l, scale));
+    if (!labels.length) return nothing;
+    const px = 1 / scale;
+    return repeat(labels, (l) => l.id, (l) => {
+      const sel = this.selection.includes(l.id);
+      const w = textLabelWidth(l);
+      return svg`<g class="text-label ${sel ? "selected" : ""}" transform=${`translate(${l.x} ${l.y}) rotate(${l.rotation})`}>
+        ${sel
+          ? svg`<rect class="text-label-sel" x=${-w / 2 - 3 * px} y=${-l.size / 2 - 3 * px}
+              width=${w + 6 * px} height=${l.size + 6 * px} rx=${2 * px}></rect>`
+          : nothing}
+        <text font-size=${l.size} stroke-width=${Math.max(l.size * 0.2, 2 * px)}
+          text-anchor="middle" dominant-baseline="central">${l.text}</text>
+      </g>`;
+    });
+  }
+
   private renderRoofs(f: Floor) {
     if (!this.layers.roof) return nothing;
     const px = 1 / this._vp.scale;
@@ -1150,6 +1202,7 @@ export class ZfpCanvas extends LitElement {
   private renderWalls(f: Floor) {
     const sel = new Set(this.selection);
     const px = 1 / this._vp.scale;
+    const outlines = cachedWallOutlines(f.walls);
     return svg`
       ${repeat(
         f.walls.filter((w) => sel.has(w.id)),
@@ -1161,39 +1214,36 @@ export class ZfpCanvas extends LitElement {
       )}
       ${repeat(f.walls, (w) => w.id, (w) => {
         const m = MATERIALS[w.material];
-        const glass = m.pattern === "glass";
-        if (w.curve) {
-          const d = wallPath(w);
-          return svg`<path class="wall" d=${d} fill="none" stroke=${m.color} stroke-width=${Math.max(w.thickness, 2 * px)}></path>
-            ${glass
-              ? svg`<path class="wall-glass" d=${d} fill="none" stroke-width=${Math.max(w.thickness * 0.3, px)}></path>`
-              : m.pattern === "dense"
-                ? svg`<path class="wall-core" d=${d} fill="none" stroke-width=${Math.max(w.thickness * 0.25, px)}
-                    stroke-dasharray=${`${4 * px} ${3 * px}`}></path>`
-                : nothing}`;
-        }
-        const width = Math.max(w.thickness, 2 * px);
-        const body = wallSegmentsExcludingOpenings(w).map((seg) => {
-          // square caps overhang by half the width: pull door-jamb ends back so the gap stays clear
-          const len = dist(seg.a, seg.b);
-          const ta = dist(seg.a, w.a) > 1e-9 ? width / 2 : 0;
-          const tb = dist(seg.b, w.b) > 1e-9 ? width / 2 : 0;
-          if (len <= ta + tb) return nothing;
-          const a = lerp(seg.a, seg.b, ta / len);
-          const b = lerp(seg.a, seg.b, 1 - tb / len);
-          return svg`<line class="wall" x1=${a.x} y1=${a.y} x2=${b.x} y2=${b.y}
-            stroke=${m.color} stroke-width=${width}></line>
-          ${glass
-            ? svg`<line class="wall-glass" x1=${seg.a.x} y1=${seg.a.y} x2=${seg.b.x} y2=${seg.b.y}
-                stroke-width=${Math.max(w.thickness * 0.3, px)}></line>`
-            : m.pattern === "dense"
-              ? svg`<line class="wall-core" x1=${seg.a.x} y1=${seg.a.y} x2=${seg.b.x} y2=${seg.b.y}
-                  stroke-width=${Math.max(w.thickness * 0.25, px)} stroke-dasharray=${`${4 * px} ${3 * px}`}></line>`
-              : nothing}`;
-        });
-        const doors = (w.openings ?? []).map((o) => this.renderOpening(w, o, px));
-        return svg`${body}${doors}`;
+        const d = outlinePath(outlines.get(w.id) ?? []);
+        // keep today's 2 px on-screen minimum: a thinner wall gets a hairline in its own color
+        const thin = w.thickness < 2 * px;
+        const center = wallCenterPath(w);
+        const overlay = m.pattern === "glass"
+          ? svg`<path class="wall-glass" d=${center} fill="none" stroke-width=${Math.max(w.thickness * 0.3, px)}></path>`
+          : m.pattern === "dense"
+            ? svg`<path class="wall-core" d=${center} fill="none" stroke-width=${Math.max(w.thickness * 0.25, px)}
+                stroke-dasharray=${`${4 * px} ${3 * px}`}></path>`
+            : null;
+        const clip = `zfp-wall-clip-${f.id}-${w.id}`;
+        const half = halfWallHeight(w, f) !== null;
+        return svg`<g class=${half ? `${wallBodyClass(w)} half` : wallBodyClass(w)}>
+            <path class="wall" d=${d} fill=${m.color}
+              stroke=${thin ? m.color : "none"} stroke-width=${thin ? 2 * px - w.thickness : 0}></path>
+            ${overlay
+              ? svg`<defs><clipPath id=${clip}><path d=${d}></path></clipPath></defs>
+                <g clip-path=${`url(#${clip})`}>${overlay}</g>`
+              : nothing}
+          </g>
+          ${half ? this.renderHalfAxis(w) : nothing}
+          ${(w.openings ?? []).map((o) => this.renderOpening(w, o, px))}`;
       })}`;
+  }
+
+  /** Dashed centerline drawn over a half wall so it reads as a low wall at a glance. */
+  private renderHalfAxis(w: Wall) {
+    return halfWallAxis(w).map(
+      (pts) => svg`<polyline class="wall-half-axis" points=${pts.map((pt) => `${pt.x},${pt.y}`).join(" ")}></polyline>`,
+    );
   }
 
   private renderOpening(wall: Wall, o: Opening, px: number) {
@@ -1210,15 +1260,38 @@ export class ZfpCanvas extends LitElement {
         d=${`M${sw.arcStart.x} ${sw.arcStart.y} A${sw.radius} ${sw.radius} 0 0 ${sw.sweep} ${sw.leafEnd.x} ${sw.leafEnd.y}`}></path>`;
   }
 
-  private renderRoomLabels(f: Floor, dx = 0, dy = 0) {
-    if (this._vp.scale < 14) return nothing;
+  /** Room name (labels layer) and area (measurements layer); the area moves up to the anchor when shown alone. */
+  private renderRoomLabels(f: Floor, dx: number, dy: number, showName: boolean, showArea: boolean) {
+    if (this._vp.scale < 14 || (!showName && !showArea)) return nothing;
     return repeat(f.rooms, (r) => r.id, (r) => {
       const anchor = toScreen(this._vp, roomLabelAnchor(r, this._vp.scale, { x: dx, y: dy }));
       return svg`<g class="room-label" transform="translate(${anchor.x} ${anchor.y})">
-        <text>${r.name}</text>
-        <text class="area" dy="14">${polygonArea(roomPolyline(r)).toFixed(1)} m²</text>
+        ${showName ? svg`<text>${r.name}</text>` : nothing}
+        ${showArea
+          ? svg`<text class="area" dy=${showName ? 14 : 0}>${polygonArea(roomPolyline(r)).toFixed(1)} m²</text>`
+          : nothing}
       </g>`;
     });
+  }
+
+  /** Wall lengths (plus half-wall heights) and the areas of wall-enclosed regions no room covers. */
+  private renderMeasurements(f: Floor, dx: number, dy: number) {
+    const scale = this._vp.scale;
+    const off = { x: dx, y: dy };
+    const dims = f.walls.map((w) => {
+      const d = wallDimension(w, scale, wallHeightLabel(w, f));
+      if (!d) return nothing;
+      const gap = (w.thickness * scale) / 2 + 8;
+      const s = toScreen(this._vp, add(d.at, off));
+      return svg`<g class="wall-dim" transform="translate(${s.x + d.normal.x * gap} ${s.y + d.normal.y * gap}) rotate(${d.angle})">
+        <text text-anchor="middle" dy="0.35em">${d.text}</text></g>`;
+    });
+    const faces = scale >= 14 ? facesWithoutRoom(floorFaces(f.walls), f.rooms) : [];
+    const areas = faces.map((face) => {
+      const s = toScreen(this._vp, add(interiorPoint(face), off));
+      return svg`<text class="face-area" x=${s.x} y=${s.y} text-anchor="middle" dy="0.35em">${polygonArea(face).toFixed(1)} m²</text>`;
+    });
+    return svg`<g class="measurements">${dims}${areas}</g>`;
   }
 
   /** Door handles are draggable in the Select tool, whether or not their wall is selected. */
@@ -1226,12 +1299,20 @@ export class ZfpCanvas extends LitElement {
     return this.editable && this.tool === "select" && !this.site && !this.placing;
   }
 
-  /** Edges of the selected walls/rooms that get a ◆ curve handle; walls with doors can't be curved. */
+  /** Screen geometry of the selection's rotate handle, or null when it isn't shown. */
+  private rotateKnob(): { base: Pt; knob: Pt } | null {
+    const f = this.floor;
+    if (!f || !this.doorHandlesShown || !rotatableSelection(this.shown, f, this.selection)) return null;
+    const box = selectionBounds(this.shown, f, this.selection);
+    return box ? selectionRotateHandle(box, (p) => toScreen(this._vp, p)) : null;
+  }
+
+  /** ◆ curve handles: every edge of the lone selected room, or the lone selected wall unless it has doors. */
   private selectedCurveRefs(f: Floor): CurveRef[] {
-    return [
-      ...f.walls.filter((wl) => this.selection.includes(wl.id) && !wl.openings?.length).map((wl): CurveRef => ({ kind: "wall", id: wl.id })),
-      ...f.rooms.filter((r) => this.selection.includes(r.id)).flatMap((r) => r.points.map((_, edge): CurveRef => ({ kind: "room", id: r.id, edge }))),
-    ];
+    const shape = shapeEditTarget(f, this.selection);
+    if (shape?.kind === "wall") return shape.wall.openings?.length ? [] : [{ kind: "wall", id: shape.wall.id }];
+    if (shape?.kind === "room") return shape.room.points.map((_, edge): CurveRef => ({ kind: "room", id: shape.room.id, edge }));
+    return [];
   }
 
   /** Selected rooms that get a ridge-direction handle (sloped roof, roof layer shown). */
@@ -1242,9 +1323,8 @@ export class ZfpCanvas extends LitElement {
 
   private renderSelectionHandles(f: Floor) {
     if (!this.editable || this.tool !== "select") return nothing;
-    const pts: Pt[] = [];
-    for (const w of f.walls) if (this.selection.includes(w.id)) pts.push(w.a, w.b);
-    for (const r of f.rooms) if (this.selection.includes(r.id)) pts.push(...r.points);
+    const shape = shapeEditTarget(f, this.selection);
+    const pts: Pt[] = shape?.kind === "wall" ? [shape.wall.a, shape.wall.b] : shape?.kind === "room" ? shape.room.points : [];
     const doors = this.doorHandlesShown
       ? f.walls.flatMap((w) => (w.openings ?? []).map((o) => {
           const s = toScreen(this._vp, lerp(w.a, w.b, o.offset));
@@ -1255,14 +1335,11 @@ export class ZfpCanvas extends LitElement {
       const s = toScreen(this._vp, p);
       return svg`<rect class="handle" x=${s.x - 5} y=${s.y - 5} width="10" height="10" rx="2"></rect>`;
     });
-    const grips = (f.items ?? [])
-      .filter((it) => this.selection.includes(it.id))
-      .map((it) => {
-        const top = toScreen(this._vp, itemRotateHandle(it, this._vp.scale));
-        const edge = toScreen(this._vp, itemRotateHandle(it, Infinity));
-        return svg`<line class="rotate-stem" x1=${edge.x} y1=${edge.y} x2=${top.x} y2=${top.y}></line>
-          <circle class="handle rotate" cx=${top.x} cy=${top.y} r="6"></circle>`;
-      });
+    const knob = this.rotateKnob();
+    const rotate = knob
+      ? svg`<line class="rotate-stem" x1=${knob.base.x} y1=${knob.base.y} x2=${knob.knob.x} y2=${knob.knob.y}></line>
+          <circle class="handle rotate" cx=${knob.knob.x} cy=${knob.knob.y} r="7"></circle>`
+      : nothing;
     const diamonds = this.selectedCurveRefs(f).map((ref) => {
       const e = curveEdge(f, ref);
       if (!e) return nothing;
@@ -1278,7 +1355,7 @@ export class ZfpCanvas extends LitElement {
       return svg`<line class="ridge-stem" x1=${b.x} y1=${b.y} x2=${s.x} y2=${s.y}></line>
         <circle class="handle ridge" cx=${s.x} cy=${s.y} r="6"></circle>`;
     });
-    return svg`${doors}${diamonds}${vertexHandles}${grips}${ridges}`;
+    return svg`${doors}${diamonds}${vertexHandles}${rotate}${ridges}`;
   }
 
   private renderLinks(devices: Map<string, ZDevice>) {
@@ -1602,6 +1679,27 @@ export class ZfpCanvas extends LitElement {
         opacity: 0.75;
         pointer-events: none;
       }
+      .text-label text {
+        fill: var(--zfp-text);
+        stroke: var(--zfp-surface);
+        stroke-linejoin: round;
+        paint-order: stroke;
+        font-weight: 500;
+        pointer-events: none;
+      }
+      .text-label-sel {
+        fill: var(--zfp-accent-soft);
+        stroke: var(--zfp-accent);
+        stroke-width: 1.5;
+        vector-effect: non-scaling-stroke;
+        pointer-events: none;
+      }
+      .text-ghost {
+        fill: none;
+        stroke: var(--zfp-accent);
+        stroke-dasharray: 4 3;
+        pointer-events: none;
+      }
       .item-ghost {
         fill: none;
         stroke: var(--zfp-accent);
@@ -1653,7 +1751,19 @@ export class ZfpCanvas extends LitElement {
         stroke-width: 1.25;
       }
       .wall {
-        stroke-linecap: square;
+        stroke-linejoin: miter;
+      }
+      .wall-body.half {
+        opacity: 0.55;
+      }
+      .wall-half-axis {
+        fill: none;
+        stroke: var(--zfp-text);
+        stroke-opacity: 0.6;
+        stroke-width: 1px;
+        stroke-dasharray: 5 4;
+        vector-effect: non-scaling-stroke;
+        pointer-events: none;
       }
       .wall-sel {
         stroke: var(--zfp-accent);
@@ -1697,6 +1807,38 @@ export class ZfpCanvas extends LitElement {
         font-size: 10.5px;
         font-weight: 500;
         fill: var(--zfp-text-3);
+      }
+      .measurements {
+        pointer-events: none;
+      }
+      .wall-dim text {
+        font-size: 10.5px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        fill: var(--zfp-text-2);
+        paint-order: stroke;
+        stroke: var(--zfp-surface);
+        stroke-width: 3px;
+        stroke-linejoin: round;
+      }
+      .face-area {
+        font-size: 10.5px;
+        font-weight: 500;
+        font-style: italic;
+        font-variant-numeric: tabular-nums;
+        fill: var(--zfp-text-3);
+        opacity: 0.75;
+        paint-order: stroke;
+        stroke: var(--zfp-surface);
+        stroke-width: 3px;
+        stroke-linejoin: round;
+      }
+      .face-hover {
+        fill: var(--zfp-accent-soft);
+        stroke: var(--zfp-accent);
+        stroke-width: 2px;
+        stroke-dasharray: 6 4;
+        pointer-events: none;
       }
       .handle {
         fill: var(--zfp-surface);
@@ -1894,6 +2036,17 @@ export class ZfpCanvas extends LitElement {
         fill: var(--zfp-accent);
         stroke: none;
         opacity: 0.7;
+      }
+      .coord rect {
+        fill: var(--zfp-surface);
+        stroke: var(--zfp-divider);
+        stroke-width: 1px;
+        opacity: 0.92;
+      }
+      .coord text {
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        fill: var(--zfp-text);
       }
       .room-preview {
         fill: var(--zfp-accent-soft);

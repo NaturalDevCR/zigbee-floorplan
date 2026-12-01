@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { calibrate } from "../src/rf/calibrate";
 import { BANDS, band, colorFor } from "../src/rf/colormap";
 import { computeHeatmap } from "../src/rf/heatmap";
-import { DEFAULT_RF, lqiToRssi, modelParams, RfScene, rssiToLqi } from "../src/rf/model";
+import { DEFAULT_RF, lqiToRssi, modelParams, rayZAt, RfScene, rssiToLqi } from "../src/rf/model";
 import { suggestRouters } from "../src/rf/suggest";
 import type { DeviceType, Floor, Placement, Project, Wall, ZLink } from "../src/types";
 
@@ -322,5 +322,88 @@ describe("multiple buildings", () => {
     const far = site(30);
     const v = (sc: RfScene) => sc.bestRssi("b0", sc.nodes.get("s")!.pos, 1, p);
     expect(v(near)).toBeGreaterThan(v(far));
+  });
+});
+
+describe("half walls", () => {
+  const p = modelParams(DEFAULT_RF, null);
+  const free4 = 5 - 40 - 10 * 2.2 * Math.log10(4);
+  const half = (h: number, x = 2, material: Wall["material"] = "concrete"): Wall => ({ ...wall("w", x, -5, x, 5, material), height: h });
+  const one = (walls: Wall[], height: number) =>
+    new RfScene(project([floor("g", 0, walls)], { c: at("g", 0, 0, height) }), types({ c: "Coordinator" }));
+
+  it("rayZAt interpolates the ray's height at the crossing", () => {
+    const seg = { a: { x: 3, y: -1 }, b: { x: 3, y: 1 } };
+    expect(rayZAt({ x: 0, y: 0 }, { x: 4, y: 0 }, seg, 2, 0)).toBeCloseTo(0.5);
+    expect(rayZAt({ x: 0, y: 0 }, { x: 4, y: 0 }, seg, 1, 1)).toBe(1);
+    // collinear with the segment: the ray's lowest point
+    expect(rayZAt({ x: 3, y: -2 }, { x: 3, y: 2 }, seg, 2, 0.5)).toBe(0.5);
+  });
+
+  it("a ray passing over a half wall sees no loss", () => {
+    const scene = one([half(0.9)], 1.5);
+    expect(scene.rssi(scene.emitters[0], "g", { x: 4, y: 0 }, 1.5, p)).toBeCloseTo(free4);
+  });
+
+  it("a ray passing below a half wall's top is attenuated", () => {
+    const scene = one([half(0.9)], 0.5);
+    expect(scene.rssi(scene.emitters[0], "g", { x: 4, y: 0 }, 0.5, p)).toBeCloseTo(free4 - 15);
+  });
+
+  it("uses the ray's height where it crosses the wall, not at its ends", () => {
+    // from z=2.5 at x=0 down to z=0.3 at x=4
+    const nearTx = one([half(1.2, 2)], 2.5); // crossing at t=0.5 → z=1.4, above 1.2
+    expect(nearTx.obstruction("g", { x: 0, y: 0 }, "g", { x: 4, y: 0 }, 2.5, 0.3)).toBe(0);
+    const nearRx = one([half(1.2, 3)], 2.5); // crossing at t=0.75 → z=0.85, below 1.2
+    expect(nearRx.obstruction("g", { x: 0, y: 0 }, "g", { x: 4, y: 0 }, 2.5, 0.3)).toBe(15);
+  });
+
+  it("obstruction defaults both heights to the receiver height (1 m)", () => {
+    expect(one([half(0.9)], 1).obstruction("g", { x: 0, y: 0 }, "g", { x: 4, y: 0 })).toBe(0);
+    expect(one([half(1.5)], 1).obstruction("g", { x: 0, y: 0 }, "g", { x: 4, y: 0 })).toBe(15);
+  });
+
+  it("compares absolute heights across floors", () => {
+    const floors = (walls: Wall[]) => [floor("g", 0, walls), floor("f1", 1)];
+    const scene = (walls: Wall[]) =>
+      new RfScene(project(floors(walls), { c: at("f1", 0, 0) }), types({ c: "Coordinator" }));
+    // emitter at z=3+1=4, receiver on the ground at z=1: the ray is at z=2.5 over the 1 m wall
+    expect(scene([half(1)]).obstruction("f1", { x: 0, y: 0 }, "g", { x: 4, y: 0 }, 1, 1)).toBe(20);
+    expect(scene([wall("w", 2, -5, 2, 5)]).obstruction("f1", { x: 0, y: 0 }, "g", { x: 4, y: 0 }, 1, 1)).toBe(35);
+  });
+
+  it("full walls (no height, or as tall as the floor) give bit-identical results", () => {
+    const walls = [
+      wall("a", 2, -5, 2, 5),
+      wall("b", 3, -5, 3, 5, "drywall"),
+      { ...wall("c", 5, -5, 5, 5, "brick"), openings: [{ id: "d", offset: 0.5, width: 1, material: "wood" as const, swing: "right" as const }] },
+      { ...wall("e", 7, -5, 7, 5, "glass"), curve: { x: 9, y: 0 } },
+    ];
+    const tall = walls.map((w) => ({ ...w, height: 2.7 }));
+    const sa = one(walls, 2.6);
+    const sb = one(tall, 2.6);
+    for (const rx of [{ x: 4, y: 0.3 }, { x: 6, y: 2 }, { x: 10, y: -1 }, { x: 8, y: 4 }]) {
+      for (const h of [0.2, 1, 2.6]) {
+        expect(sb.rssi(sb.emitters[0], "g", rx, h, p)).toBe(sa.rssi(sa.emitters[0], "g", rx, h, p));
+      }
+    }
+    // concrete 15 + drywall 3, summed in crossing order exactly as before
+    expect(sa.obstruction("g", { x: 0, y: 0 }, "g", { x: 4, y: 0 })).toBe(18);
+  });
+
+  it("calibration ignores half walls the links pass over", () => {
+    const distances = [1.5, 3, 5, 8, 12, 18];
+    const placements: Record<string, Placement> = { c: at("g", 0, 0) };
+    const t: Record<string, DeviceType> = { c: "Coordinator" };
+    const links: ZLink[] = distances.map((d, i) => {
+      placements[`r${i}`] = at("g", d, 0);
+      t[`r${i}`] = "Router";
+      const lqi = rssiToLqi(5 - 46 - 10 * 2.8 * Math.log10(d));
+      return { a: "c", b: `r${i}`, lqi, lqi_ab: lqi, lqi_ba: lqi, relationship: "tree", parent: "c", depth: 1 };
+    });
+    const low: Wall = { ...wall("w", 2, -1, 2, 1, "brick"), height: 0.5 };
+    const cal = (walls: Wall[]) => calibrate(new RfScene(project([floor("g", 0, walls)], placements), types(t)), links);
+    expect(cal([low])).toEqual(cal([]));
+    expect(cal([{ ...low, height: 2 }])).not.toEqual(cal([]));
   });
 });

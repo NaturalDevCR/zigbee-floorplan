@@ -1,6 +1,8 @@
 import { nothing, svg, type SVGTemplateResult } from "lit";
 import {
   add,
+  bboxCenter,
+  clampWallHeight,
   controlFromMidpoint,
   curveMidpoint,
   dist,
@@ -14,6 +16,7 @@ import {
   roomPolyline,
   sub,
   wallPolyline,
+  type BBox,
 } from "../geometry";
 import { ITEM_CATALOG, itemCorners } from "../items";
 import {
@@ -21,28 +24,38 @@ import {
   addOpening,
   addRoofOpening,
   addRoom,
+  addTextLabel,
   addWalls,
   backgroundOrigin,
   DEFAULT_DOOR_WIDTH,
-  moveItems,
+  DEVICE_PREFIX,
+  flipOpening,
   moveRoomLabel,
+  moveSelection,
   moveVertex,
+  newId,
   placeDevice,
   removeItems,
+  rotateSelection,
+  selectionBounds,
   setBackgroundCrop,
   setRoomEdgeCurve,
   setRoomRoof,
   setWallCurve,
+  splitSelection,
   unplaceDevice,
-  updateItem,
   updateOpening,
   updatePlacement,
   type VertexRef,
 } from "../project/ops";
 import { rectFitsOutline } from "../roof";
-import type { Floor, Item, ItemType, MaterialId, Project, Pt, Room, Wall } from "../types";
-import type { SnapResult } from "./snapping";
+import { faceAt, facesWithoutRoom, floorFaces } from "../wall-faces";
+import { DEFAULT_TEXT_SIZE, textLabelCorners, textLabelShown } from "../text-labels";
+import type { Floor, ItemType, MaterialId, Project, Pt, Room, TextLabel, Wall } from "../types";
+import type { SnapOptions, SnapResult } from "./snapping";
 import type { Viewport } from "./viewport";
+
+export { DEVICE_PREFIX } from "../project/ops";
 
 export type ToolId =
   | "select"
@@ -55,6 +68,7 @@ export type ToolId =
   | "crop"
   | "door"
   | "item"
+  | "text"
   | "skylight";
 
 export type CurveRef = { kind: "wall"; id: string } | { kind: "room"; id: string; edge: number };
@@ -68,11 +82,10 @@ export type Hit =
   | { kind: "room"; id: string }
   | { kind: "label"; roomId: string }
   | { kind: "item"; id: string }
-  | { kind: "rotate"; id: string }
+  | { kind: "text"; id: string }
+  | { kind: "selrotate" }
   | { kind: "ridge"; roomId: string }
   | { kind: "building"; id: string; label: boolean };
-
-export const DEVICE_PREFIX = "dev:";
 
 export interface ToolHost {
   readonly project: Project;
@@ -81,11 +94,19 @@ export interface ToolHost {
   readonly selection: string[];
   readonly wallMaterial: MaterialId;
   readonly wallThickness: number;
+  /** meters for new walls; undefined = full height */
+  readonly wallHeight?: number;
   readonly itemType: ItemType;
   readonly gridSize: number;
+  /** devices layer off: hidden devices can't be marquee-selected */
+  readonly devicesHidden?: boolean;
+  /** free text labels are drawn (Labels layer on); undefined = visible */
+  readonly labelsVisible?: boolean;
   world(ev: PointerEvent | MouseEvent): Pt;
   toScreen(p: Pt): Pt;
-  snap(raw: Pt, opts?: { anchor?: Pt | null; exclude?: Pt[]; free?: boolean; gridOnly?: boolean }): SnapResult;
+  snap(raw: Pt, opts?: SnapOptions): SnapResult;
+  /** `pt` rounded to the grid; unchanged when `free` (Shift) or the "Grilla" toggle is off */
+  snapGrid(pt: Pt, free: boolean): Pt;
   hitTest(ev: PointerEvent | MouseEvent): Hit | null;
   commit(fn: (p: Project) => Project): void;
   select(ids: string[]): void;
@@ -112,18 +133,35 @@ const fmtM = (v: number) => `${v.toFixed(v < 10 ? 2 : 1)} m`;
 
 // ---------- overlay helpers ----------
 
-export function snapMarker(host: ToolHost, snap: SnapResult | null): SVGTemplateResult | typeof nothing {
+const trimCoord = (v: number) => String(Math.round(v * 100) / 100 + 0);
+
+/** "x, y" in meters, two decimals at most (trailing zeros trimmed). */
+export const fmtCoord = (pt: Pt): string => `${trimCoord(pt.x)}, ${trimCoord(pt.y)}`;
+
+function coordTag(host: ToolHost, pt: Pt): SVGTemplateResult {
+  const s = host.toScreen(pt);
+  const text = fmtCoord(pt);
+  const w = text.length * 6.5 + 10;
+  return svg`<g class="coord" transform="translate(${s.x + 12} ${s.y + 14})">
+    <rect width=${w} height="18" rx="4"></rect>
+    <text x="5" y="13">${text}</text>
+  </g>`;
+}
+
+/** Snap indicator at the snapped point; `readout` adds the "x, y" tag used while drawing. */
+export function snapMarker(host: ToolHost, snap: SnapResult | null, readout = false): SVGTemplateResult | typeof nothing {
   if (!snap) return nothing;
   const s = host.toScreen(snap.pt);
+  const tag = readout ? coordTag(host, snap.pt) : nothing;
   switch (snap.kind) {
     case "vertex":
-      return svg`<rect class="snap vertex" x=${s.x - 6} y=${s.y - 6} width="12" height="12" rx="2"></rect>`;
+      return svg`<rect class="snap vertex" x=${s.x - 6} y=${s.y - 6} width="12" height="12" rx="2"></rect>${tag}`;
     case "wall":
-      return svg`<path class="snap wall" d="M${s.x} ${s.y - 7}L${s.x + 7} ${s.y}L${s.x} ${s.y + 7}L${s.x - 7} ${s.y}Z"></path>`;
-    case "angle":
-      return svg`<circle class="snap angle" cx=${s.x} cy=${s.y} r="6"></circle>`;
+      return svg`<path class="snap wall" d="M${s.x} ${s.y - 7}L${s.x + 7} ${s.y}L${s.x} ${s.y + 7}L${s.x - 7} ${s.y}Z"></path>${tag}`;
+    case "axis":
+      return svg`<circle class="snap axis" cx=${s.x} cy=${s.y} r="6"></circle>${tag}`;
     default:
-      return svg`<circle class="snap grid" cx=${s.x} cy=${s.y} r="3.5"></circle>`;
+      return svg`<circle class="snap grid" cx=${s.x} cy=${s.y} r="3.5"></circle>${tag}`;
   }
 }
 
@@ -193,13 +231,6 @@ function openingOffset(floor: Floor, wallId: string, openingId: string, world: P
   return Math.min(hi, Math.max(lo, projectOnSegment(world, wall.a, wall.b).t));
 }
 
-/** Rotation (degrees, clockwise, 0 = handle straight up) that points an item's top at `world`; Shift-free drags snap to 15°. */
-function rotationToward(item: Item, world: Pt, free: boolean): number {
-  const deg = (Math.atan2(world.x - item.x, -(world.y - item.y)) * 180) / Math.PI;
-  const snapped = free ? deg : Math.round(deg / 15) * 15;
-  return ((snapped % 360) + 360) % 360;
-}
-
 /** Endpoints and current control point of the edge a curve handle belongs to. */
 export function curveEdge(floor: Floor, ref: CurveRef): { a: Pt; b: Pt; control: Pt | null } | null {
   if (ref.kind === "wall") {
@@ -222,6 +253,25 @@ export function applyCurveHandle(p: Project, floorId: string, ref: CurveRef, e: 
   return ref.kind === "wall"
     ? setWallCurve(p, floorId, ref.id, control)
     : setRoomEdgeCurve(p, floorId, ref.id, ref.edge, control);
+}
+
+export type ShapeTarget = { kind: "wall"; wall: Wall } | { kind: "room"; room: Room };
+
+/** The wall or room whose vertex and ◆ handles are live: only when it is the whole selection. */
+export function shapeEditTarget(floor: Floor, selection: string[]): ShapeTarget | null {
+  if (selection.length !== 1) return null;
+  const wall = floor.walls.find((w) => w.id === selection[0]);
+  if (wall) return { kind: "wall", wall };
+  const room = floor.rooms.find((r) => r.id === selection[0]);
+  return room ? { kind: "room", room } : null;
+}
+
+/** Selection id of the entity a press landed on; null for handles and empty space. */
+function memberId(hit: Hit | null): string | null {
+  if (!hit) return null;
+  if (hit.kind === "device") return DEVICE_PREFIX + hit.ieee;
+  if (hit.kind === "wall" || hit.kind === "room" || hit.kind === "item" || hit.kind === "text") return hit.id;
+  return null;
 }
 
 const RIDGE_HANDLE_PX = 22;
@@ -253,18 +303,40 @@ function aimRidge(p: Project, floor: Floor, roomId: string, world: Pt, free: boo
   return setRoomRoof(p, floor.id, roomId, { ...room.roof, ridgeAngleDeg: ridgeAngleToward(room, world, free) });
 }
 
+/** Screen px between the selection's bounding box and its rotate knob. */
+export const ROTATE_HANDLE_PX = 28;
+
+/** Screen positions of the selection rotate handle: `base` at the box's top-center, `knob` above it. */
+export function selectionRotateHandle(box: BBox, toScreen: (p: Pt) => Pt): { base: Pt; knob: Pt } {
+  const base = toScreen({ x: (box.minX + box.maxX) / 2, y: box.minY });
+  return { base, knob: { x: base.x, y: base.y - ROTATE_HANDLE_PX } };
+}
+
+/** Direction from `center` to `p`, degrees clockwise on screen (y down), 0 = +x. */
+export const pointerAngle = (center: Pt, p: Pt): number => (Math.atan2(p.y - center.y, p.x - center.x) * 180) / Math.PI;
+
+/** Degrees the pointer has turned around `center` since it pressed at angle `from`, wrapped to
+ * (-180, 180] and snapped to 15° unless `free`. */
+export function turnAngle(center: Pt, from: number, world: Pt, free: boolean): number {
+  const raw = pointerAngle(center, world) - from;
+  const wrapped = raw - 360 * Math.ceil((raw - 180) / 360);
+  return free ? wrapped : Math.round(wrapped / 15) * 15;
+}
+
 // ---------- select ----------
 
 type Drag =
-  | { kind: "move"; ids: string[]; start: Pt; startScreen: Pt; moved: boolean; anchor: Pt }
+  | { kind: "move"; ids: string[]; start: Pt; startScreen: Pt; moved: boolean; anchor: Pt; ieee: string | null }
   | { kind: "vertex"; ref: VertexRef; start: Pt; startScreen: Pt; moved: boolean }
   | { kind: "device"; ieee: string; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "label"; roomId: string; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "opening"; wallId: string; openingId: string; startScreen: Pt; moved: boolean }
-  | { kind: "rotate"; id: string; startScreen: Pt; moved: boolean }
+  | { kind: "rotate"; ids: string[]; center: Pt; from: number; deg: number; current: Pt; startScreen: Pt; moved: boolean }
   | { kind: "curve"; ref: CurveRef; startScreen: Pt; moved: boolean; offset: Pt }
   | { kind: "ridge"; roomId: string; startScreen: Pt; moved: boolean }
   | { kind: "marquee"; start: Pt; startScreen: Pt; current: Pt; additive: boolean };
+
+type MoveDrag = Extract<Drag, { kind: "move" }>;
 
 export class SelectTool implements Tool {
   readonly id = "select" as const;
@@ -278,17 +350,29 @@ export class SelectTool implements Tool {
       : "default";
   }
 
+  /** A drag that moves the whole selection `ids`; a lone item drags by its center so it lands on the grid. */
+  private groupDrag(ids: string[], world: Pt, screen: Pt, host: ToolHost, ieee: string | null = null): MoveDrag {
+    const lone = ids.length === 1 ? host.floor.items?.find((it) => it.id === ids[0]) : undefined;
+    const anchor = lone ? { x: lone.x, y: lone.y } : host.snapGrid(world, false);
+    return { kind: "move", ids, start: world, startScreen: screen, moved: false, anchor, ieee };
+  }
+
+  /** Grid-snapped translation of a group drag (free with Shift). */
+  private groupDelta(d: MoveDrag, world: Pt, free: boolean, host: ToolHost): Pt {
+    return sub(host.snapGrid(sub(world, sub(d.start, d.anchor)), free), d.anchor);
+  }
+
   down(ev: PointerEvent, host: ToolHost): void {
     const hit = host.hitTest(ev);
     const world = host.world(ev);
     const screen = { x: ev.clientX, y: ev.clientY };
     const sel = host.selection;
 
-    if (hit?.kind === "device") {
-      const id = DEVICE_PREFIX + hit.ieee;
-      if (!sel.includes(id)) host.select(ev.shiftKey ? [...sel, id] : [id]);
-      const pl = host.project.placements[hit.ieee];
-      this.drag = { kind: "device", ieee: hit.ieee, startScreen: screen, moved: false, offset: sub(world, pl) };
+    if (hit?.kind === "selrotate") {
+      const box = selectionBounds(host.project, host.floor, sel);
+      if (!box) return;
+      const center = bboxCenter(box);
+      this.drag = { kind: "rotate", ids: sel, center, from: pointerAngle(center, world), deg: 0, current: world, startScreen: screen, moved: false };
       return;
     }
     if (hit?.kind === "vertex") {
@@ -305,34 +389,41 @@ export class SelectTool implements Tool {
       this.drag = { kind: "ridge", roomId: hit.roomId, startScreen: screen, moved: false };
       return;
     }
-    if (hit?.kind === "rotate") {
-      this.drag = { kind: "rotate", id: hit.id, startScreen: screen, moved: false };
-      return;
-    }
     if (hit?.kind === "opening") {
       this.drag = { kind: "opening", wallId: hit.wallId, openingId: hit.openingId, startScreen: screen, moved: false };
       return;
     }
     if (hit?.kind === "label") {
+      if (sel.length > 1 && sel.includes(hit.roomId)) {
+        this.drag = this.groupDrag(sel, world, screen, host);
+        return;
+      }
       if (!sel.includes(hit.roomId)) host.select([hit.roomId]);
       const room = host.floor.rooms.find((r) => r.id === hit.roomId);
       const anchor = room ? roomLabelAnchor(room, host.vp.scale) : world;
       this.drag = { kind: "label", roomId: hit.roomId, startScreen: screen, moved: false, offset: sub(anchor, world) };
       return;
     }
-    if (hit?.kind === "wall" || hit?.kind === "room" || hit?.kind === "item") {
+    const id = memberId(hit);
+    if (hit && id) {
       let ids = sel;
       if (ev.shiftKey) {
-        ids = sel.includes(hit.id) ? sel.filter((s) => s !== hit.id) : [...sel, hit.id];
+        if (sel.includes(id)) {
+          host.select(sel.filter((s) => s !== id));
+          return;
+        }
+        ids = [...sel, id];
         host.select(ids);
-      } else if (!sel.includes(hit.id)) {
-        ids = [hit.id];
+      } else if (!sel.includes(id)) {
+        ids = [id];
         host.select(ids);
       }
-      const geom = ids.filter((i) => !i.startsWith(DEVICE_PREFIX));
-      if (geom.length) {
-        this.drag = { kind: "move", ids: geom, start: world, startScreen: screen, moved: false, anchor: host.snap(world, { gridOnly: true }).pt };
+      if (hit.kind === "device" && ids.length === 1) {
+        const pl = host.project.placements[hit.ieee];
+        this.drag = { kind: "device", ieee: hit.ieee, startScreen: screen, moved: false, offset: sub(world, pl) };
+        return;
       }
+      this.drag = this.groupDrag(ids, world, screen, host, hit.kind === "device" && !ev.shiftKey ? hit.ieee : null);
       return;
     }
     this.drag = { kind: "marquee", start: world, startScreen: screen, current: world, additive: ev.shiftKey };
@@ -354,16 +445,12 @@ export class SelectTool implements Tool {
     if (!d.moved && !this.moved(ev, d.startScreen)) return;
     d.moved = true;
     if (d.kind === "move") {
-      const target = host.snap(sub(world, sub(d.start, d.anchor)), { free: ev.shiftKey, gridOnly: true }).pt;
-      const delta = sub(target, d.anchor);
-      host.setPreview(moveItems(host.project, host.floor.id, d.ids, delta));
+      host.setPreview(moveSelection(host.project, host.floor.id, d.ids, this.groupDelta(d, world, ev.shiftKey, host)));
     } else if (d.kind === "vertex") {
       this.snap = host.snap(world, { exclude: [d.start], free: ev.shiftKey });
       host.setPreview(moveVertex(host.project, host.floor.id, d.ref, this.snap.pt));
     } else if (d.kind === "device") {
-      const raw = sub(world, d.offset);
-      const pt = ev.shiftKey ? raw : { x: Math.round(raw.x * 20) / 20, y: Math.round(raw.y * 20) / 20 };
-      host.setPreview(updatePlacement(host.project, d.ieee, pt));
+      host.setPreview(updatePlacement(host.project, d.ieee, host.snapGrid(sub(world, d.offset), ev.shiftKey)));
     } else if (d.kind === "label") {
       const room = host.floor.rooms.find((r) => r.id === d.roomId);
       if (room) host.setPreview(moveRoomLabel(host.project, host.floor.id, d.roomId, labelTarget(add(world, d.offset), roomPolyline(room), host.vp.scale)));
@@ -371,8 +458,9 @@ export class SelectTool implements Tool {
       const offset = openingOffset(host.floor, d.wallId, d.openingId, world);
       if (offset !== null) host.setPreview(updateOpening(host.project, host.floor.id, d.wallId, d.openingId, { offset }));
     } else if (d.kind === "rotate") {
-      const it = host.floor.items?.find((x) => x.id === d.id);
-      if (it) host.setPreview(updateItem(host.project, host.floor.id, d.id, { rotation: rotationToward(it, world, ev.shiftKey) }));
+      d.current = world;
+      d.deg = turnAngle(d.center, d.from, world, ev.shiftKey);
+      host.setPreview(rotateSelection(host.project, host.floor.id, d.ids, d.center, d.deg));
     } else if (d.kind === "curve") {
       const e = curveEdge(host.floor, d.ref);
       if (e) host.setPreview(applyCurveHandle(host.project, host.floor.id, d.ref, e, add(world, d.offset), 8 / host.vp.scale));
@@ -398,6 +486,7 @@ export class SelectTool implements Tool {
     }
     if (!d.moved) {
       if (d.kind === "device") host.emit("zfp-device-click", { ieee: d.ieee });
+      else if (d.kind === "move" && d.ieee) host.emit("zfp-device-click", { ieee: d.ieee });
       else if (d.kind === "opening" && !host.selection.includes(d.wallId)) host.select([d.wallId]);
       return;
     }
@@ -413,8 +502,8 @@ export class SelectTool implements Tool {
       return;
     }
     if (d.kind === "rotate") {
-      const it = host.floor.items?.find((x) => x.id === d.id);
-      if (it) host.commit((p) => updateItem(p, host.floor.id, d.id, { rotation: rotationToward(it, world, ev.shiftKey) }));
+      const deg = turnAngle(d.center, d.from, world, ev.shiftKey);
+      if (deg) host.commit((p) => rotateSelection(p, host.floor.id, d.ids, d.center, deg));
       return;
     }
     if (d.kind === "label") {
@@ -431,24 +520,26 @@ export class SelectTool implements Tool {
       return;
     }
     if (d.kind === "move") {
-      const target = host.snap(sub(world, sub(d.start, d.anchor)), { free: ev.shiftKey, gridOnly: true }).pt;
-      const delta = sub(target, d.anchor);
-      if (delta.x || delta.y) host.commit((p) => moveItems(p, host.floor.id, d.ids, delta));
+      const delta = this.groupDelta(d, world, ev.shiftKey, host);
+      if (delta.x || delta.y) host.commit((p) => moveSelection(p, host.floor.id, d.ids, delta));
     } else if (d.kind === "vertex") {
       const pt = host.snap(world, { exclude: [d.start], free: ev.shiftKey }).pt;
       host.commit((p) => moveVertex(p, host.floor.id, d.ref, pt));
     } else if (d.kind === "device") {
-      const raw = sub(world, d.offset);
-      const pt = ev.shiftKey ? raw : { x: Math.round(raw.x * 20) / 20, y: Math.round(raw.y * 20) / 20 };
+      const pt = host.snapGrid(sub(world, d.offset), ev.shiftKey);
       host.commit((p) => updatePlacement(p, d.ieee, pt));
     }
+  }
+
+  dblclick(ev: MouseEvent, host: ToolHost): void {
+    const hit = host.hitTest(ev);
+    if (hit?.kind === "opening") host.commit((p) => flipOpening(p, host.floor.id, hit.wallId, hit.openingId));
   }
 
   key(ev: KeyboardEvent, host: ToolHost): boolean {
     const sel = host.selection;
     if ((ev.key === "Delete" || ev.key === "Backspace") && sel.length) {
-      const devices = sel.filter((s) => s.startsWith(DEVICE_PREFIX)).map((s) => s.slice(DEVICE_PREFIX.length));
-      const geom = sel.filter((s) => !s.startsWith(DEVICE_PREFIX));
+      const { geom, devices } = splitSelection(sel);
       host.commit((p) => {
         let next = removeItems(p, host.floor.id, geom);
         for (const ieee of devices) next = unplaceDevice(next, ieee);
@@ -463,21 +554,13 @@ export class SelectTool implements Tool {
         x: ev.key === "ArrowLeft" ? -step : ev.key === "ArrowRight" ? step : 0,
         y: ev.key === "ArrowUp" ? -step : ev.key === "ArrowDown" ? step : 0,
       };
-      const geom = sel.filter((s) => !s.startsWith(DEVICE_PREFIX));
-      const devices = sel.filter((s) => s.startsWith(DEVICE_PREFIX)).map((s) => s.slice(DEVICE_PREFIX.length));
-      host.commit((p) => {
-        let next = geom.length ? moveItems(p, host.floor.id, geom, delta) : p;
-        for (const ieee of devices) {
-          const pl = next.placements[ieee];
-          if (pl) next = updatePlacement(next, ieee, { x: pl.x + delta.x, y: pl.y + delta.y });
-        }
-        return next;
-      });
+      host.commit((p) => moveSelection(p, host.floor.id, sel, delta));
       return true;
     }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "d") {
       const walls = host.floor.walls.filter((w) => sel.includes(w.id));
-      if (!walls.length) return false;
+      const labels = (host.floor.labels ?? []).filter((l) => sel.includes(l.id));
+      if (!walls.length && !labels.length) return false;
       const off = { x: host.gridSize * 2, y: host.gridSize * 2 };
       let ids: string[] = [];
       host.commit((p) => {
@@ -486,8 +569,13 @@ export class SelectTool implements Tool {
           host.floor.id,
           walls.map((w) => ({ ...w, a: add(w.a, off), b: add(w.b, off), ...(w.curve ? { curve: add(w.curve, off) } : {}) })),
         );
-        ids = res.ids;
-        return res.project;
+        const labelIds = labels.map(() => newId());
+        let next = res.project;
+        labels.forEach((l, i) => {
+          next = addTextLabel(next, host.floor.id, { ...l, id: labelIds[i], x: l.x + off.x, y: l.y + off.y });
+        });
+        ids = [...res.ids, ...labelIds];
+        return next;
       });
       host.select(ids);
       return true;
@@ -513,7 +601,14 @@ export class SelectTool implements Tool {
       return svg`<rect class="marquee" x=${Math.min(a.x, b.x)} y=${Math.min(a.y, b.y)}
         width=${Math.abs(a.x - b.x)} height=${Math.abs(a.y - b.y)}></rect>`;
     }
-    if (d?.kind === "vertex") return snapMarker(host, this.snap);
+    if (d?.kind === "rotate" && d.moved) {
+      const c = host.toScreen(d.center);
+      const m = host.toScreen(d.current);
+      return svg`<line class="rubber" x1=${c.x} y1=${c.y} x2=${m.x} y2=${m.y}></line>
+        <circle class="chain-pt" cx=${c.x} cy=${c.y} r="4"></circle>
+        ${dimLabel(host, d.current, d.current, `${Math.round(d.deg * 10) / 10}°`)}`;
+    }
+    if (d?.kind === "vertex") return snapMarker(host, this.snap, true);
     return nothing;
   }
 }
@@ -528,8 +623,15 @@ function marqueeSelect(host: ToolHost, a: Pt, b: Pt, base: string[]): string[] {
   for (const w of host.floor.walls) if (wallPolyline(w).every(inside)) ids.add(w.id);
   for (const r of host.floor.rooms) if (roomPolyline(r).every(inside)) ids.add(r.id);
   for (const it of host.floor.items ?? []) if (itemCorners(it).every(inside)) ids.add(it.id);
-  for (const [ieee, pl] of Object.entries(host.project.placements)) {
-    if (pl.floorId === host.floor.id && inside(pl)) ids.add(DEVICE_PREFIX + ieee);
+  if (host.labelsVisible !== false) {
+    for (const l of host.floor.labels ?? []) {
+      if (textLabelShown(l, host.vp.scale) && textLabelCorners(l).every(inside)) ids.add(l.id);
+    }
+  }
+  if (!host.devicesHidden) {
+    for (const [ieee, pl] of Object.entries(host.project.placements)) {
+      if (pl.floorId === host.floor.id && inside(pl)) ids.add(DEVICE_PREFIX + ieee);
+    }
   }
   return [...ids];
 }
@@ -558,8 +660,11 @@ export class WallTool implements Tool {
       return;
     }
     if (dist(pt, last) < 1e-6) return;
+    const height = clampWallHeight(host.wallHeight, host.floor.height);
     host.commit((p) =>
-      addWalls(p, host.floor.id, [{ a: last, b: pt, thickness: host.wallThickness, material: host.wallMaterial }]).project,
+      addWalls(p, host.floor.id, [
+        { a: last, b: pt, thickness: host.wallThickness, material: host.wallMaterial, ...(height !== undefined ? { height } : {}) },
+      ]).project,
     );
     const closed = this.chain.length >= 2 && dist(pt, this.chain[0]) < 1e-6;
     if (closed) this.chain = [];
@@ -613,7 +718,7 @@ export class WallTool implements Tool {
       const s = host.toScreen(last);
       parts.push(svg`<circle class="chain-pt" cx=${s.x} cy=${s.y} r="4"></circle>`);
     }
-    parts.push(snapMarker(host, this.hover));
+    parts.push(snapMarker(host, this.hover, true));
     return svg`${parts}`;
   }
 }
@@ -624,12 +729,22 @@ export class RoomTool implements Tool {
   readonly id = "room" as const;
   private pts: Pt[] = [];
   private hover: SnapResult | null = null;
+  /** wall-enclosed region (without a room yet) under the cursor while no outline is being drawn */
+  private face: Pt[] | null = null;
+  /** `pts.length` before each of the last two presses; a double-click that began on an empty outline has 0 first */
+  private before: number[] = [];
+
+  get hoveredFace(): Pt[] | null {
+    return this.face;
+  }
 
   cursor(): string {
     return "crosshair";
   }
 
   down(ev: PointerEvent, host: ToolHost): void {
+    this.before = [...this.before.slice(-1), this.pts.length];
+    this.face = null;
     const pt = host.snap(host.world(ev), { anchor: this.pts[this.pts.length - 1] ?? null, free: ev.shiftKey }).pt;
     const tol = 10 / host.vp.scale;
     if (this.pts.length >= 3 && dist(pt, this.pts[0]) <= tol) {
@@ -641,13 +756,21 @@ export class RoomTool implements Tool {
     host.redraw();
   }
 
+  private faceUnder(host: ToolHost, world: Pt): Pt[] | null {
+    return faceAt(facesWithoutRoom(floorFaces(host.floor.walls), host.floor.rooms), world);
+  }
+
   private close(host: ToolHost): void {
     if (this.pts.length < 3) return;
-    const pts = this.pts;
-    const n = host.floor.rooms.length + 1;
+    this.create(host, this.pts);
+  }
+
+  /** Adds a room with the next default name ("Room N") and selects it. */
+  private create(host: ToolHost, pts: Pt[]): void {
+    const name = `${host.t("inspector.room")} ${host.floor.rooms.length + 1}`;
     let id = "";
     host.commit((p) => {
-      const res = addRoom(p, host.floor.id, `${host.t("inspector.room")} ${n}`, pts);
+      const res = addRoom(p, host.floor.id, name, pts);
       id = res.id;
       return res.project;
     });
@@ -658,12 +781,27 @@ export class RoomTool implements Tool {
 
   move(ev: PointerEvent, host: ToolHost): void {
     this.hover = host.snap(host.world(ev), { anchor: this.pts[this.pts.length - 1] ?? null, free: ev.shiftKey });
+    this.face = this.pts.length ? null : this.faceUnder(host, host.world(ev));
     host.redraw();
   }
 
   up(): void {}
 
-  dblclick(_ev: MouseEvent, host: ToolHost): void {
+  dblclick(ev: MouseEvent, host: ToolHost): void {
+    // both presses of this double-click started from an empty outline: fill the region under the cursor
+    if (this.before.length === 2 && this.before[0] === 0) {
+      const face = this.faceUnder(host, host.world(ev));
+      if (face) {
+        this.face = null;
+        this.before = [];
+        this.create(host, face);
+        return;
+      }
+      this.pts = [];
+      this.before = [];
+      host.redraw();
+      return;
+    }
     this.close(host);
   }
 
@@ -688,11 +826,21 @@ export class RoomTool implements Tool {
   cancel(host: ToolHost): void {
     this.pts = [];
     this.hover = null;
+    this.face = null;
+    this.before = [];
     host.redraw();
   }
 
   overlay(host: ToolHost) {
-    if (!this.pts.length) return snapMarker(host, this.hover);
+    if (!this.pts.length) {
+      const face = this.face
+        ? svg`<polygon class="face-hover" points=${this.face.map((pt) => {
+            const s = host.toScreen(pt);
+            return `${s.x},${s.y}`;
+          }).join(" ")}></polygon>`
+        : nothing;
+      return svg`${face}${snapMarker(host, this.hover, true)}`;
+    }
     const all = this.hover ? [...this.pts, this.hover.pt] : this.pts;
     const pts = all.map((p) => host.toScreen(p));
     const area = all.length >= 3 ? polygonArea(all) : 0;
@@ -705,7 +853,7 @@ export class RoomTool implements Tool {
       ${this.pts.length >= 3 ? svg`<circle class="close-target" cx=${first.x} cy=${first.y} r="9"></circle>` : nothing}
       ${edges}
       ${area > 0 ? dimLabel(host, all[0], all[Math.floor(all.length / 2)], `${area.toFixed(1)} m²`) : nothing}
-      ${snapMarker(host, this.hover)}`;
+      ${snapMarker(host, this.hover, true)}`;
   }
 }
 
@@ -860,7 +1008,7 @@ export class ItemTool implements Tool {
 
   down(ev: PointerEvent, host: ToolHost): void {
     if (ev.button !== 0) return;
-    const pt = host.snap(host.world(ev), { gridOnly: true, free: ev.shiftKey }).pt;
+    const pt = host.snapGrid(host.world(ev), ev.shiftKey);
     const type = host.itemType;
     let id = "";
     host.commit((p) => {
@@ -872,7 +1020,7 @@ export class ItemTool implements Tool {
   }
 
   move(ev: PointerEvent, host: ToolHost): void {
-    this.hover = host.snap(host.world(ev), { gridOnly: true, free: ev.shiftKey }).pt;
+    this.hover = host.snapGrid(host.world(ev), ev.shiftKey);
     host.redraw();
   }
 
@@ -894,6 +1042,64 @@ export class ItemTool implements Tool {
     const w = def.width * host.vp.scale;
     const h = def.depth * host.vp.scale;
     return svg`<rect class="item-ghost" x=${c.x - w / 2} y=${c.y - h / 2} width=${w} height=${h} rx="3"></rect>`;
+  }
+}
+
+// ---------- text labels ----------
+
+export class TextTool implements Tool {
+  readonly id = "text" as const;
+  private hover: Pt | null = null;
+  private placed: string | null = null;
+
+  cursor(): string {
+    return "text";
+  }
+
+  down(ev: PointerEvent, host: ToolHost): void {
+    if (ev.button !== 0) return;
+    const pt = host.snapGrid(host.world(ev), ev.shiftKey);
+    const id = newId();
+    const text = host.t("text.default");
+    host.commit((p) => addTextLabel(p, host.floor.id, { id, text, x: pt.x, y: pt.y, size: DEFAULT_TEXT_SIZE, rotation: 0 }));
+    host.select([id]);
+    this.placed = id;
+  }
+
+  move(ev: PointerEvent, host: ToolHost): void {
+    this.hover = host.snapGrid(host.world(ev), ev.shiftKey);
+    host.redraw();
+  }
+
+  up(_ev: PointerEvent, host: ToolHost): void {
+    const id = this.placed;
+    this.placed = null;
+    // on release, not press: the press's own mousedown would steal focus back to the canvas
+    if (id) host.emit("zfp-text-placed", { id });
+  }
+
+  key(): boolean {
+    return false;
+  }
+
+  cancel(host: ToolHost): void {
+    this.placed = null;
+    this.hover = null;
+    host.redraw();
+  }
+
+  overlay(host: ToolHost) {
+    if (!this.hover) return nothing;
+    const ghost: TextLabel = {
+      id: "",
+      text: host.t("text.default"),
+      x: this.hover.x,
+      y: this.hover.y,
+      size: DEFAULT_TEXT_SIZE,
+      rotation: 0,
+    };
+    const pts = textLabelCorners(ghost).map((pt) => host.toScreen(pt));
+    return svg`<polygon class="text-ghost" points=${pts.map((q) => `${q.x},${q.y}`).join(" ")}></polygon>`;
   }
 }
 
@@ -951,14 +1157,14 @@ class TwoPointTool implements Tool {
 
   overlay(host: ToolHost) {
     const end = this.b ?? (this.a && !this.done ? this.hover?.pt : null);
-    if (!this.a) return snapMarker(host, this.hover);
+    if (!this.a) return snapMarker(host, this.hover, true);
     const sa = host.toScreen(this.a);
     return svg`
       ${end ? rubber(host, this.a, end, "rubber measure") : nothing}
       <circle class="chain-pt" cx=${sa.x} cy=${sa.y} r="4"></circle>
       ${end ? svg`<circle class="chain-pt" cx=${host.toScreen(end).x} cy=${host.toScreen(end).y} r="4"></circle>` : nothing}
       ${end ? dimLabel(host, this.a, end) : nothing}
-      ${this.done ? nothing : snapMarker(host, this.hover)}`;
+      ${this.done ? nothing : snapMarker(host, this.hover, true)}`;
   }
 }
 
@@ -1258,6 +1464,8 @@ export function createTool(id: ToolId): Tool {
       return new DoorTool();
     case "item":
       return new ItemTool();
+    case "text":
+      return new TextTool();
     case "skylight":
       return new SkylightTool();
     default:
@@ -1265,13 +1473,13 @@ export function createTool(id: ToolId): Tool {
   }
 }
 
-/** Place a device at a world point (used by drag-and-drop and place mode). */
+/** Place a device at a world point (used by drag-and-drop and place mode). Callers snap `pt` first. */
 export function placeAt(p: Project, ieee: string, floorId: string, pt: Pt): Project {
   const existing = p.placements[ieee];
   return placeDevice(p, ieee, {
     floorId,
-    x: Math.round(pt.x * 20) / 20,
-    y: Math.round(pt.y * 20) / 20,
+    x: pt.x,
+    y: pt.y,
     height: existing?.height ?? 1,
     ...(existing?.txPower !== undefined ? { txPower: existing.txPower } : {}),
   });

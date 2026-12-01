@@ -25,6 +25,8 @@ export interface Wall {
   openings?: Opening[];
   /** quadratic Bézier control point (world coords); absent = straight */
   curve?: Pt;
+  /** meters above the floor; absent = full height (the floor's `height`) */
+  height?: number;
 }
 
 export interface Opening {
@@ -35,6 +37,8 @@ export interface Opening {
   width: number;
   material: MaterialId;
   swing: "left" | "right" | "none";
+  /** leaf opens to the other side of the wall; absent = false */
+  flip?: boolean;
 }
 
 export type RoofShape = "flat" | "shed" | "gable";
@@ -85,6 +89,19 @@ export interface Item {
   rotation: number;
 }
 
+/** Free text drawn on the plan in world units; documentation only. */
+export interface TextLabel {
+  id: string;
+  text: string;
+  /** world coords of the text's center */
+  x: number;
+  y: number;
+  /** text height in meters */
+  size: number;
+  /** degrees, clockwise (SVG convention) */
+  rotation: number;
+}
+
 export interface FloorBackground {
   imageId: string;
   /** natural size in pixels */
@@ -126,6 +143,7 @@ export interface Floor {
   /** another floor's id, shown as a dim alignment reference; never rendered interactively */
   ghostFloorId?: string;
   items?: Item[];
+  labels?: TextLabel[];
 }
 
 export interface Placement {

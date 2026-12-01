@@ -1,15 +1,16 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { DEVICE_DRAG_TYPE } from "../canvas/zfp-canvas";
 import { DEVICE_PREFIX } from "../canvas/tools";
-import { polygonArea, polylineLength, roomPolyline, wallPolyline } from "../geometry";
+import { dist, doorOpenSide, halfWallHeight, MIN_WALL_HEIGHT, polygonArea, polylineLength, roomPolyline, sideArrow, wallPolyline } from "../geometry";
 import type { I18nKey, Translate } from "../i18n";
 import { MATERIALS, SLAB_MATERIALS, WALL_MATERIALS, materialDb } from "../materials";
 import { BANDS } from "../rf/colormap";
 import type { RfResult } from "../rf/engine";
 import { txDefault } from "../rf/model";
-import { BUILDING_COLORS, floorsOf, MIN_OPENING_WIDTH } from "../project/ops";
+import { BUILDING_COLORS, flipOpening, floorsOf, MIN_OPENING_WIDTH, MIN_WALL_LENGTH, rotatableSelection, setWallHeight } from "../project/ops";
 import { getTopology } from "../topology";
 import { ITEM_CATALOG } from "../items";
+import { MAX_TEXT_LENGTH, MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../text-labels";
 import type {
   Building,
   Floor,
@@ -23,6 +24,7 @@ import type {
   Roof,
   RoofShape,
   Room,
+  TextLabel,
   Wall,
   ZDevice,
 } from "../types";
@@ -32,6 +34,7 @@ import {
   mdiCloudUploadOutline,
   mdiDeleteOutline,
   mdiCrop,
+  mdiFormatText,
   mdiImageOutline,
   mdiLightbulbOnOutline,
   mdiMagnify,
@@ -62,12 +65,17 @@ export interface PaneContext {
   /** apply an edit (one undo step) */
   edit(fn: (p: Project) => Project): void;
   editWalls(ids: string[], patch: Partial<Wall>): void;
+  /** exact length for one straight wall (moves end b; attached walls follow) */
+  setWallLength(id: string, length: number): void;
   editOpening(wallId: string, openingId: string, patch: Partial<Omit<Opening, "id">>): void;
   removeOpening(wallId: string, openingId: string): void;
   editRoom(id: string, patch: Partial<Room>): void;
   editRoof(roomId: string, roof: Roof | undefined): void;
   removeSkylight(roomId: string, id: string): void;
   editItem(id: string, patch: Partial<Omit<Item, "id">>): void;
+  /** turn the selection about its bounding-box center (one undo step); degrees, clockwise */
+  rotateSelection(deg: number): void;
+  editTextLabel(id: string, patch: Partial<Omit<TextLabel, "id">>): void;
   editPlacement(ieee: string, patch: Partial<Placement>): void;
   editFloor(patch: Partial<Floor>): void;
   setGhostFloor(floorId: string | undefined): void;
@@ -93,7 +101,7 @@ function numberField(
   label: string,
   value: number,
   onChange: (v: number) => void,
-  opts: { min?: number; max?: number; step?: number; disabled?: boolean; placeholder?: string } = {},
+  opts: { min?: number; max?: number; step?: number; disabled?: boolean; reject?: boolean; placeholder?: string; onClear?: () => void } = {},
 ): TemplateResult {
   const shown = Number.isFinite(value) ? String(value) : "";
   return html`<label class="field"
@@ -108,10 +116,14 @@ function numberField(
       ?disabled=${opts.disabled}
       @change=${(e: Event) => {
         const input = e.target as HTMLInputElement;
-        const v = parseFloat(input.value);
+        const raw = input.value.trim();
+        const v = parseFloat(raw);
         // show the model value again; the re-render replaces it if the edit was accepted
         input.value = shown;
-        if (Number.isFinite(v)) onChange(opts.min !== undefined ? Math.max(opts.min, v) : v);
+        if (raw === "" && opts.onClear) opts.onClear();
+        else if (!Number.isFinite(v)) return;
+        else if (opts.reject && opts.min !== undefined && v < opts.min) return;
+        else onChange(opts.min !== undefined ? Math.max(opts.min, v) : v);
       }}
   /></label>`;
 }
@@ -156,11 +168,15 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
     const thick = new Set(walls.map((w) => w.thickness));
     const mat = mats.size === 1 ? walls[0].material : "";
     const total = walls.reduce((s, w) => s + polylineLength(wallPolyline(w)), 0);
+    const straight = walls.length === 1 && !walls[0].curve ? walls[0] : null;
+    const ids = walls.map((w) => w.id);
+    const heights = new Set(walls.map((w) => halfWallHeight(w, floor)));
+    const height = heights.size === 1 ? [...heights][0] : null;
     parts.push(html`<section>
       <div class="section-title">${walls.length === 1 ? t("inspector.wall") : t("inspector.walls", { n: walls.length })}</div>
       <label class="field"
         ><span>${t("inspector.material")}</span>
-        ${materialSelect(t, project.settings, mat, WALL_MATERIALS, (m) => ctx.editWalls(walls.map((w) => w.id), { material: m }), !ctx.canEdit)}
+        ${materialSelect(t, project.settings, mat, WALL_MATERIALS, (m) => ctx.editWalls(ids, { material: m }), !ctx.canEdit)}
       </label>
       ${mat ? html`<div class="material-swatch" style="--c:${MATERIALS[mat].color}">
             <span></span>${t("inspector.attenuation", { db: materialDb(project.settings, mat) })}
@@ -169,37 +185,65 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
         ${numberField(
           t("inspector.thickness"),
           thick.size === 1 ? walls[0].thickness : NaN,
-          (v) => ctx.editWalls(walls.map((w) => w.id), { thickness: v }),
+          (v) => ctx.editWalls(ids, { thickness: v }),
           { min: 0.02, step: 0.01, disabled: !ctx.canEdit, placeholder: "—" },
         )}
-        <label class="field"><span>${t("inspector.length")}</span><input type="text" readonly .value=${`${fmt(total)} m`} /></label>
+        ${straight
+          ? numberField(
+              t("inspector.length_m"),
+              Math.round(dist(straight.a, straight.b) * 1000) / 1000,
+              (v) => ctx.setWallLength(straight.id, v),
+              { min: MIN_WALL_LENGTH, reject: true, step: 0.01, disabled: !ctx.canEdit },
+            )
+          : html`<label class="field"><span>${t("inspector.length")}</span><input type="text" readonly .value=${`${fmt(total)} m`} /></label>`}
       </div>
+      ${numberField(
+        t("inspector.wall_height"),
+        height ?? NaN,
+        (v) => ctx.edit((p) => setWallHeight(p, floor.id, ids, v)),
+        {
+          min: MIN_WALL_HEIGHT,
+          step: 0.1,
+          disabled: !ctx.canEdit,
+          placeholder: heights.size > 1 ? "—" : `${t("inspector.wall_full")} · ${fmt(floor.height)} m`,
+          onClear: () => ctx.edit((p) => setWallHeight(p, floor.id, ids, undefined)),
+        },
+      )}
     </section>`);
   }
   if (walls.length === 1 && (walls[0].openings?.length ?? 0) > 0) {
     const wall = walls[0];
     parts.push(html`<section>
       <div class="section-title">${t("inspector.openings")}</div>
-      ${wall.openings!.map((o) => html`<div class="opening">
-        <label class="field"><span>${t("inspector.material")}</span>
-          ${materialSelect(t, project.settings, o.material, WALL_MATERIALS, (m) => ctx.editOpening(wall.id, o.id, { material: m }), !ctx.canEdit)}
-        </label>
-        <div class="row">
-          ${numberField(t("inspector.width"), o.width, (v) => ctx.editOpening(wall.id, o.id, { width: v }), { min: MIN_OPENING_WIDTH, step: 0.1, disabled: !ctx.canEdit })}
-          <label class="field"><span>${t("inspector.swing")}</span>
-            <select ?disabled=${!ctx.canEdit} @change=${(e: Event) =>
-              ctx.editOpening(wall.id, o.id, { swing: (e.target as HTMLSelectElement).value as Opening["swing"] })}>
-              <option value="right" ?selected=${o.swing === "right"}>${t("inspector.swing_right")}</option>
-              <option value="left" ?selected=${o.swing === "left"}>${t("inspector.swing_left")}</option>
-              <option value="none" ?selected=${o.swing === "none"}>${t("inspector.swing_none")}</option>
-            </select>
+      ${wall.openings!.map((o) => {
+        const side = doorOpenSide(wall, o);
+        return html`<div class="opening">
+          <label class="field"><span>${t("inspector.material")}</span>
+            ${materialSelect(t, project.settings, o.material, WALL_MATERIALS, (m) => ctx.editOpening(wall.id, o.id, { material: m }), !ctx.canEdit)}
           </label>
-        </div>
-        ${ctx.canEdit
-          ? html`<button class="btn small danger" @click=${() => ctx.removeOpening(wall.id, o.id)}>
-              ${icon(mdiDeleteOutline, 16)} ${t("action.remove")}</button>`
-          : nothing}
-      </div>`)}
+          <div class="row">
+            ${numberField(t("inspector.width"), o.width, (v) => ctx.editOpening(wall.id, o.id, { width: v }), { min: MIN_OPENING_WIDTH, step: 0.1, disabled: !ctx.canEdit })}
+            <label class="field"><span>${t("inspector.hinge")}</span>
+              <select ?disabled=${!ctx.canEdit} @change=${(e: Event) =>
+                ctx.editOpening(wall.id, o.id, { swing: (e.target as HTMLSelectElement).value as Opening["swing"] })}>
+                <option value="left" ?selected=${o.swing === "left"}>${t("inspector.hinge_left")}</option>
+                <option value="right" ?selected=${o.swing === "right"}>${t("inspector.hinge_right")}</option>
+                <option value="none" ?selected=${o.swing === "none"}>${t("inspector.hinge_none")}</option>
+              </select>
+            </label>
+          </div>
+          ${side
+            ? html`<button class="btn small flip-side" aria-pressed=${o.flip ? "true" : "false"}
+                title=${t("inspector.flip_side_hint")} ?disabled=${!ctx.canEdit}
+                @click=${() => ctx.edit((p) => flipOpening(p, floor.id, wall.id, o.id))}>
+                <span class="side-arrow" aria-hidden="true">${sideArrow(side)}</span>${t("inspector.flip_side")}</button>`
+            : nothing}
+          ${ctx.canEdit
+            ? html`<button class="btn small danger" @click=${() => ctx.removeOpening(wall.id, o.id)}>
+                ${icon(mdiDeleteOutline, 16)} ${t("action.remove")}</button>`
+            : nothing}
+        </div>`;
+      })}
     </section>`);
   }
   for (const room of rooms) {
@@ -231,9 +275,33 @@ export function renderInspector(ctx: PaneContext): TemplateResult {
       ${numberField(t("inspector.rotation"), Math.round(it.rotation * 10) / 10, (v) => ctx.editItem(it.id, { rotation: ((v % 360) + 360) % 360 }), { step: 15, disabled: !ctx.canEdit })}
     </section>`);
   }
+  const labels = (floor.labels ?? []).filter((l) => selection.includes(l.id));
+  for (const l of labels) {
+    parts.push(html`<section>
+      <div class="section-title">${icon(mdiFormatText, 16)} ${t("inspector.text_label")}</div>
+      <label class="field"><span>${t("inspector.text")}</span>
+        <input class="text-label-input" type="text" maxlength=${MAX_TEXT_LENGTH} .value=${l.text} ?disabled=${!ctx.canEdit}
+          @change=${(e: Event) => ctx.editTextLabel(l.id, { text: (e.target as HTMLInputElement).value })} /></label>
+      <div class="row">
+        ${numberField(t("inspector.text_size"), l.size, (v) => ctx.editTextLabel(l.id, { size: v }), { min: MIN_TEXT_SIZE, max: MAX_TEXT_SIZE, step: 0.05, disabled: !ctx.canEdit })}
+        ${numberField(t("inspector.rotation"), Math.round(l.rotation * 10) / 10, (v) => ctx.editTextLabel(l.id, { rotation: v }), { step: 15, disabled: !ctx.canEdit })}
+      </div>
+    </section>`);
+  }
   if (deviceIds.length) {
     parts.push(html`<section><div class="section-title">${t("tab.devices")}</div>
       ${deviceIds.map((ieee) => deviceRow(ctx, ieee, ctx.network?.devices.find((d) => d.ieee === ieee)))}</section>`);
+  }
+  if (ctx.canEdit && rotatableSelection(project, floor, selection)) {
+    parts.unshift(html`<section class="tight">
+      <div class="kv selection-row"><span>${t("inspector.selection")}</span>
+        <span class="btn-row">
+          <button class="btn small" title=${t("inspector.rotate_ccw")} aria-label=${t("inspector.rotate_ccw")}
+            @click=${() => ctx.rotateSelection(-90)}>↺ 90°</button>
+          <button class="btn small" title=${t("inspector.rotate_cw")} aria-label=${t("inspector.rotate_cw")}
+            @click=${() => ctx.rotateSelection(90)}>↻ 90°</button>
+        </span></div>
+    </section>`);
   }
   return html`${parts}`;
 }

@@ -1,4 +1,4 @@
-import type { Opening, Pt, Room, Wall } from "./types";
+import type { Floor, Opening, Pt, Room, Wall } from "./types";
 
 export interface BBox {
   minX: number;
@@ -178,6 +178,38 @@ export function wallPolyline(wall: Wall): Pt[] {
   return flattenEdge(wall.a, wall.b, wall.curve);
 }
 
+export const MIN_WALL_HEIGHT = 0.1;
+export const MAX_WALL_HEIGHT = 20;
+
+/** A wall height clamped to [MIN_WALL_HEIGHT, MAX_WALL_HEIGHT]; undefined when `h` is not a
+ * finite number or reaches `floorHeight` (a wall that tall is a full-height wall). */
+export function clampWallHeight(h: unknown, floorHeight: number): number | undefined {
+  if (typeof h !== "number" || !Number.isFinite(h)) return undefined;
+  const v = Math.min(MAX_WALL_HEIGHT, Math.max(MIN_WALL_HEIGHT, h));
+  return v >= floorHeight ? undefined : v;
+}
+
+/** Height of a half wall on `floor`, or null for a full-height wall. */
+export function halfWallHeight(wall: Wall, floor: Pick<Floor, "height">): number | null {
+  return wall.height !== undefined && wall.height < floor.height ? wall.height : null;
+}
+
+/** Measurement label for a half wall ("h 1.0 m", "h 0.85 m"); null for a full-height wall. */
+export function wallHeightLabel(wall: Wall, floor: Pick<Floor, "height">): string | null {
+  const h = halfWallHeight(wall, floor);
+  if (h === null) return null;
+  const r = Math.round(h * 100) / 100;
+  const oneDecimal = Math.abs(r * 10 - Math.round(r * 10)) < 1e-9;
+  return `h ${r.toFixed(oneDecimal ? 1 : 2)} m`;
+}
+
+/** Centerline polylines of a wall's solid pieces (door spans cut out, curves flattened);
+ * drawn dashed over half walls. */
+export function halfWallAxis(wall: Wall): Pt[][] {
+  if (wall.curve) return [wallPolyline(wall)];
+  return wallSegmentsExcludingOpenings(wall).map((s) => [s.a, s.b]);
+}
+
 /** Room outline with curved edges sampled; returns `room.points` itself when no edge is curved. */
 export function roomPolyline(room: Room): Pt[] {
   if (!room.curves?.some((c) => c)) return room.points;
@@ -206,23 +238,40 @@ export interface DoorSymbol {
   } | null;
 }
 
-/** Plan-view door symbol: the leaf drawn open at 90° from the hinge jamb, always
- * swinging into the wall's left side (a→b), plus the arc its free end travels. */
+/** Unit vector toward the side of the wall a door's leaf opens to: the wall's left side
+ * (a→b, `normal = (-dir.y, dir.x)`), mirrored when `flip` is set. Null without a leaf. */
+export function doorOpenSide(wall: Wall, o: Opening): Pt | null {
+  const length = dist(wall.a, wall.b);
+  if (length <= EPS || o.swing === "none") return null;
+  const dir = { x: (wall.b.x - wall.a.x) / length, y: (wall.b.y - wall.a.y) / length };
+  const k = o.flip ? -1 : 1;
+  return { x: -dir.y * k, y: dir.x * k };
+}
+
+/** Plan-view door symbol: the leaf drawn open at 90° from the hinge jamb, swinging into the
+ * side given by `doorOpenSide` (`normal × (flip ? -1 : 1)`), plus the arc its free end travels. */
 export function doorSymbol(wall: Wall, o: Opening): DoorSymbol | null {
   const length = dist(wall.a, wall.b);
   if (length <= EPS) return null;
   const halfT = o.width / 2 / length;
   const p0 = lerp(wall.a, wall.b, Math.max(0, o.offset - halfT));
   const p1 = lerp(wall.a, wall.b, Math.min(1, o.offset + halfT));
-  if (o.swing === "none") return { jambs: [p0, p1], swing: null };
-  const dir = { x: (wall.b.x - wall.a.x) / length, y: (wall.b.y - wall.a.y) / length };
-  const normal = { x: -dir.y, y: dir.x };
+  const normal = doorOpenSide(wall, o);
+  if (!normal) return { jambs: [p0, p1], swing: null };
   const hinge = o.swing === "right" ? p0 : p1;
   const arcStart = o.swing === "right" ? p1 : p0;
   const radius = dist(p0, p1);
   const leafEnd = add(hinge, scale(normal, radius));
   const sweep = cross(hinge, arcStart, leafEnd) > 0 ? 1 : 0;
   return { jambs: [p0, p1], swing: { hinge, leafEnd, arcStart, radius, sweep } };
+}
+
+const ARROWS = ["→", "↘", "↓", "↙", "←", "↖", "↑", "↗"];
+
+/** Arrow character pointing along `v` on screen (SVG axes: +y is down). */
+export function sideArrow(v: Pt): string {
+  const i = Math.round(Math.atan2(v.y, v.x) / (Math.PI / 4));
+  return ARROWS[((i % 8) + 8) % 8];
 }
 
 /** Where a room's name/area label sits: the stored labelPos if it's inside the
@@ -266,6 +315,8 @@ export function unionBBox(a: BBox | null, b: BBox | null): BBox | null {
     maxY: Math.max(a.maxY, b.maxY),
   };
 }
+
+export const bboxCenter = (b: BBox): Pt => ({ x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 });
 
 export function rectContains(r: BBox, p: Pt): boolean {
   return p.x >= r.minX && p.x <= r.maxX && p.y >= r.minY && p.y <= r.maxY;
