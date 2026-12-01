@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+- Precise snapping: points always land on the grid, a wall snaps where it crosses a grid line, and drawing locks to horizontal/vertical instead of 15° steps. "Grid" and "Objects" snapping toggles, the grid is drawn at the snap step, and an x, y readout shows while drawing. Devices and furniture snap their center to the grid.
+- A straight wall's exact length can be typed in the inspector.
+- Clean wall joins: corners are mitered and T-junctions are trimmed to the other wall's face instead of overlapping.
+- Half walls: walls can have a height. Zigbee signal passes over a half wall when the path runs above its top, and half walls are drawn translucent.
+- Doors: choose the hinge side and which side the door opens to; double-click a door to flip it.
+- Free text labels with a new Text tool (T), with size and rotation.
+- Dragging any part of a multi-selection moves all of it, devices included. One handle rotates any selection, rooms included, plus ±90° buttons in the inspector.
+- New Devices and Measurements layers. Measurements show wall lengths, half-wall heights, room areas and the area of regions enclosed by walls; double-click such a region with the Room tool to turn it into a room.
+- Notices, messages and the tool hint no longer overlap, and the "no link data" notice can be dismissed.
+- Lovelace card: new `devices` and `measurements` layers (set `layers_version: 2` when listing layers).
+
 ## 0.2.0
 
 - Room labels can be dragged anywhere inside their room; double-click puts a label back at its automatic spot.
